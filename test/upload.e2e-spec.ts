@@ -17,6 +17,7 @@ import {
   type StorageAdapter,
 } from '../src/infrastructure/storage/storage-adapter.js';
 import { FilesService } from '../src/modules/files/files.service.js';
+import { FoldersService } from '../src/modules/folders/folders.service.js';
 import { MALWARE_SCANNER } from '../src/infrastructure/scanner/scanner-adapter.js';
 
 describe('streaming upload (e2e)', () => {
@@ -161,7 +162,7 @@ describe('streaming upload (e2e)', () => {
     expect(stored.scannedAt).toBeInstanceOf(Date);
   });
 
-  it('uploads into a project folder and rejects missing or foreign folders', async () => {
+  it('uploads by folder name and rejects missing or invalid folders', async () => {
     const accountEmail = `upload-folder-${randomUUID()}@example.com`;
     emails.push(accountEmail);
     await request(app.getHttpServer())
@@ -191,30 +192,44 @@ describe('streaming upload (e2e)', () => {
       request(app.getHttpServer())
         .post(path)
         .set('Authorization', auth)
-        .set('X-Folder-Id', header)
+        .set('X-Folder-Name', header)
         .attach('file', bytes, {
           filename: 'folder.pdf',
           contentType: 'application/pdf',
         });
-    const uploaded = await upload(folderId).expect(201);
+    const uploaded = await upload('mEdIa').expect(201);
     expect(uploaded.body.data.folderId).toBe(folderId);
     const stored = await app.get(PrismaService).storedFile.findUniqueOrThrow({
       where: { id: uploaded.body.data.id as string },
     });
     expect(stored.folderId).toBe(folderId);
-    await upload(randomUUID()).expect(404);
-    await upload('not-a-uuid').expect(400);
-    const other = await request(app.getHttpServer())
-      .post('/api/v1/projects')
+    await upload('Missing').expect(404);
+    await upload(encodeURIComponent('../bad')).expect(400);
+    const unicodeFolder = await request(app.getHttpServer())
+      .post(`/api/v1/projects/${projectId}/folders`)
       .set('Authorization', auth)
-      .send({ name: 'Other folder project' })
+      .send({ name: 'Hình ảnh' })
       .expect(201);
-    const foreignFolder = await request(app.getHttpServer())
-      .post(`/api/v1/projects/${other.body.data.id as string}/folders`)
-      .set('Authorization', auth)
-      .send({ name: 'Foreign' })
-      .expect(201);
-    await upload(foreignFolder.body.data.id as string).expect(404);
+    const unicodeUpload = await upload(encodeURIComponent('Hình ảnh')).expect(
+      201,
+    );
+    expect(unicodeUpload.body.data.folderId).toBe(
+      unicodeFolder.body.data.id as string,
+    );
+    expect(
+      await app.get(PrismaService).folder.count({ where: { projectId } }),
+    ).toBe(2);
+    await app.get(PrismaService).folder.create({
+      data: { projectId, name: 'axb' },
+    });
+    const exactFolder = await app.get(PrismaService).folder.create({
+      data: { projectId, name: 'a_b' },
+    });
+    expect(
+      await app
+        .get(FoldersService)
+        .requireProjectFolderByName(projectId, 'a_b'),
+    ).toBe(exactFolder.id);
     const root = await request(app.getHttpServer())
       .post(path)
       .set('Authorization', auth)
@@ -224,12 +239,20 @@ describe('streaming upload (e2e)', () => {
       })
       .expect(201);
     expect(root.body.data.folderId).toBeNull();
+    const legacy = new PassThrough() as PassThrough & Request;
+    legacy.headers = {
+      'content-type': 'multipart/form-data; boundary=boundary',
+      'x-folder-id': folderId,
+    };
+    await expect(
+      app.get(FilesService).upload(legacy, projectId),
+    ).rejects.toMatchObject({ status: 400 });
     const usage = await request(app.getHttpServer())
       .get(`/api/v1/projects/${projectId}/usage`)
       .set('Authorization', auth)
       .expect(200);
     expect(usage.body.data.reservedBytes).toBe('0');
-    expect(usage.body.data.usedBytes).toBe(String(bytes.length * 2));
+    expect(usage.body.data.usedBytes).toBe(String(bytes.length * 3));
   });
 
   it('enforces key scope and cleans failed uploads', async () => {
@@ -454,7 +477,7 @@ describe('streaming upload (e2e)', () => {
       const stream = new PassThrough() as PassThrough & Request;
       stream.headers = {
         'content-type': 'multipart/form-data; boundary=boundary',
-        'x-folder-id': folder.id,
+        'x-folder-name': 'Partial',
       };
       stream.write(
         '--boundary\r\nContent-Disposition: form-data; name="file"; filename="partial.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\n',

@@ -37,10 +37,13 @@ export class FoldersService {
     return this.folders.list(projectId);
   }
 
-  async requireProjectFolder(projectId: string, id: string): Promise<void> {
-    if (!(await this.folders.find(projectId, id))) {
-      throw new NotFoundException('Folder not found');
-    }
+  async requireProjectFolderByName(
+    projectId: string,
+    name: string,
+  ): Promise<string> {
+    const folder = await this.folders.findByName(projectId, name);
+    if (!folder) throw new NotFoundException('Folder not found');
+    return folder.id;
   }
 
   async rename(ownerId: string, projectId: string, id: string, name: string) {

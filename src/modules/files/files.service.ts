@@ -14,6 +14,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import Busboy from 'busboy';
 import type { Request } from 'express';
 import { ValidatedEnvironment } from '../../config/env.validation.js';
@@ -23,6 +25,7 @@ import {
 } from '../../infrastructure/storage/storage-adapter.js';
 import { QuotasRepository } from '../quotas/quotas.repository.js';
 import { FoldersService } from '../folders/folders.service.js';
+import { FolderNameDto } from '../folders/dto/folder-name.dto.js';
 import { FileInspector } from './file-inspector.js';
 import { matchesSignature, supportsMimeType } from './file-signatures.js';
 import type { UploadAuditRequest } from './file-upload.guard.js';
@@ -79,18 +82,32 @@ export class FilesService {
         throw new BadRequestException('Invalid X-Content-SHA256');
       }
       expectedSha256 = checksumHeader;
-      const folderHeader = request.headers['x-folder-id'];
+      if (request.headers['x-folder-id'] !== undefined) {
+        throw new BadRequestException(
+          'Use X-Folder-Name instead of X-Folder-Id',
+        );
+      }
+      const folderHeader = request.headers['x-folder-name'];
       if (folderHeader !== undefined) {
-        if (
-          typeof folderHeader !== 'string' ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-            folderHeader,
-          )
-        ) {
-          throw new BadRequestException('Invalid X-Folder-Id');
+        if (typeof folderHeader !== 'string') {
+          throw new BadRequestException('Invalid X-Folder-Name');
         }
-        await this.folders.requireProjectFolder(projectId, folderHeader);
-        folderId = folderHeader;
+        let decodedName: string;
+        try {
+          decodedName = decodeURIComponent(folderHeader);
+        } catch {
+          throw new BadRequestException('Invalid X-Folder-Name');
+        }
+        const folderName = plainToInstance(FolderNameDto, {
+          name: decodedName,
+        });
+        if (validateSync(folderName).length > 0) {
+          throw new BadRequestException('Invalid X-Folder-Name');
+        }
+        folderId = await this.folders.requireProjectFolderByName(
+          projectId,
+          folderName.name,
+        );
       }
       const contentLength = Number(request.headers['content-length']);
       if (
