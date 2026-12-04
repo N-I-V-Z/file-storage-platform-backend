@@ -8,6 +8,7 @@ import { ProjectsModule } from '../projects/projects.module.js';
 import { QuotasModule } from '../quotas/quotas.module.js';
 import { FileUploadGuard } from './file-upload.guard.js';
 import { FileDownloadGuard } from './file-download.guard.js';
+import { FileDeleteGuard } from './file-delete.guard.js';
 import { FileDownloadService } from './file-download.service.js';
 import { FilesRepository } from './files.repository.js';
 import { FilesController } from './files.controller.js';
@@ -40,6 +41,7 @@ import { ThumbnailModule } from './thumbnail.module.js';
     FileListService,
     FileUploadGuard,
     FileDownloadGuard,
+    FileDeleteGuard,
     FileDownloadService,
     FilesRepository,
     FileTrashService,
