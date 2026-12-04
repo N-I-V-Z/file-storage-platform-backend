@@ -7,13 +7,19 @@ import { ConfigService } from '@nestjs/config';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import sharp from 'sharp';
+import { Worker } from 'bullmq';
+import { createClient } from 'redis';
+import { vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureHttp } from '../src/config/configure-http.js';
 import { PrismaService } from '../src/infrastructure/database/prisma.service.js';
 import { FilesystemStorage } from '../src/infrastructure/storage/filesystem-storage.js';
 import { STORAGE_ADAPTER } from '../src/infrastructure/storage/storage-adapter.js';
 import { ThumbnailService } from '../src/modules/files/thumbnail.service.js';
-import { ThumbnailQueueService } from '../src/modules/files/thumbnail-queue.service.js';
+import {
+  THUMBNAIL_QUEUE,
+  ThumbnailQueueService,
+} from '../src/modules/files/thumbnail-queue.service.js';
 
 describe('private image thumbnails (e2e)', () => {
   let app: INestApplication;
@@ -120,8 +126,31 @@ describe('private image thumbnails (e2e)', () => {
     expect(pending.headers['retry-after']).toBe('2');
     const job = await app.get(ThumbnailQueueService).queue.getJob(fileId);
     expect(job?.data.fileId).toBe(fileId);
-    await app.get(ThumbnailService).process(fileId);
-    await job?.remove();
+    const connection = createClient({
+      url: app.get(ConfigService).getOrThrow('redisUrl'),
+    });
+    connection.on('error', () => undefined);
+    const worker = new Worker(
+      THUMBNAIL_QUEUE,
+      async (queued) => app.get(ThumbnailService).process(queued.data.fileId),
+      { connection, concurrency: 1 },
+    );
+    try {
+      await vi.waitFor(
+        async () => {
+          const stored = await app
+            .get(PrismaService)
+            .storedFile.findUniqueOrThrow({
+              where: { id: fileId },
+            });
+          expect(stored.thumbnailStatus).toBe('READY');
+        },
+        { timeout: 10_000, interval: 100 },
+      );
+    } finally {
+      await worker.close();
+      if (connection.isOpen) await connection.close();
+    }
     const response = await request(app.getHttpServer())
       .get(path())
       .set('Authorization', reader);
