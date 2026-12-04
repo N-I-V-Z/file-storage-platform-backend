@@ -59,6 +59,13 @@ jobs:
       - run: pnpm test
       - run: pnpm test:e2e
       - run: pnpm build
+      - name: Verify Linux runtime image and image codec
+        run: |
+          docker build --target runtime -t file-storage-backend-ci .
+          docker run --rm --entrypoint node file-storage-backend-ci \
+            -p "require('sharp').versions.sharp"
+          docker run --rm --entrypoint node file-storage-backend-ci \
+            -e "if (!require('node:fs').existsSync('dist/thumbnail-worker.js')) process.exit(1)"
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -102,7 +109,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
-      - name: Pull published images, migrate Prisma, and replace the API
+      - name: Pull published images, migrate Prisma, and replace API and thumbnail worker
         env:
           IMAGE_TAG: ${{ github.sha }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
