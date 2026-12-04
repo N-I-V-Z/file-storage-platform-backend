@@ -42,7 +42,7 @@ export class ThumbnailService {
         status: 'READY',
         scannedAt: { not: null },
         contentType: { in: IMAGE_TYPES },
-        thumbnailStatus: { in: ['EVICTED', 'PENDING'] },
+        thumbnailStatus: 'EVICTED',
       },
       data: { thumbnailStatus: 'PENDING', thumbnailUpdatedAt: new Date() },
     });
