@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Run verified migration and replace only the API
+      - name: Run verified migration and replace API and thumbnail worker
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
           BACKUP_ID: ${{ inputs.backup_id }}

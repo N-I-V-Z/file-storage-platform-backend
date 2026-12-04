@@ -29,6 +29,7 @@ import { FolderNameDto } from '../folders/dto/folder-name.dto.js';
 import { FileInspector } from './file-inspector.js';
 import { matchesSignature, supportsMimeType } from './file-signatures.js';
 import type { UploadAuditRequest } from './file-upload.guard.js';
+import { ThumbnailService } from './thumbnail.service.js';
 import {
   MALWARE_SCANNER,
   type MalwareScanner,
@@ -53,6 +54,7 @@ export class FilesService {
     private readonly quotas: QuotasRepository,
     private readonly folders: FoldersService,
     @Inject(MALWARE_SCANNER) private readonly scanner: MalwareScanner,
+    private readonly thumbnails: ThumbnailService,
   ) {}
 
   async upload(request: Request, projectId: string) {
@@ -229,6 +231,9 @@ export class FilesService {
         (request as UploadAuditRequest).auditActor,
       );
       if (!ready) throw new Error('Upload reservation expired');
+      if (ready.contentType.startsWith('image/')) {
+        void this.thumbnails.schedule(ready.id).catch(() => undefined);
+      }
       return {
         id: ready.id,
         projectId: ready.projectId,

@@ -18,6 +18,7 @@ import {
 } from '../../infrastructure/storage/storage-adapter.js';
 import { parseByteRange } from './byte-range.js';
 import { FilesRepository } from './files.repository.js';
+import { matchesIfNoneMatch } from './http-etag.js';
 
 function raceAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted)
@@ -128,6 +129,13 @@ export class FileDownloadService {
           throw new ServiceUnavailableException('File object is inconsistent');
         }
         const etag = `"${file.sha256}"`;
+        if (matchesIfNoneMatch(request.headers['if-none-match'], etag)) {
+          response.status(304);
+          response.setHeader('ETag', etag);
+          response.setHeader('Cache-Control', 'private, no-store');
+          response.end();
+          return;
+        }
         const rangeHeader = request.headers.range;
         const ifRange = request.headers['if-range'];
         const useRange =

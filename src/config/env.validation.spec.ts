@@ -30,6 +30,7 @@ describe('validateEnvironment', () => {
       uploadTimeoutMs: 600_000,
       maxConcurrentDownloads: 16,
       downloadTimeoutMs: 600_000,
+      thumbnailCacheMaxBytes: 512 * 1024 * 1024,
       clamdHost: '127.0.0.1',
       clamdPort: 3310,
       scanTimeoutMs: 300_000,

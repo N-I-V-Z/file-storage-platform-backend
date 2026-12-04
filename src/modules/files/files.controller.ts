@@ -21,6 +21,7 @@ import { FilesService } from './files.service.js';
 import { FileListQueryDto } from './dto/file-list-query.dto.js';
 import { FileListService } from './file-list.service.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
+import { ThumbnailService } from './thumbnail.service.js';
 import type { AuthPrincipal } from '../auth/auth.guard.js';
 
 @Controller('projects/:projectId/files')
@@ -29,6 +30,7 @@ export class FilesController {
     private readonly files: FilesService,
     private readonly downloads: FileDownloadService,
     private readonly fileList: FileListService,
+    private readonly thumbnails: ThumbnailService,
   ) {}
 
   @Get()
@@ -76,5 +78,18 @@ export class FilesController {
     @Param('fileId', new ParseUUIDPipe()) fileId: string,
   ) {
     return this.downloads.send(request, response, projectId, fileId, false);
+  }
+
+  @Get(':fileId/thumbnail')
+  @Public()
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  @UseGuards(ThrottlerGuard, FileDownloadGuard)
+  thumbnail(
+    @Req() request: Request,
+    @Res() response: Response,
+    @Param('projectId', new ParseUUIDPipe()) projectId: string,
+    @Param('fileId', new ParseUUIDPipe()) fileId: string,
+  ) {
+    return this.thumbnails.send(request, response, projectId, fileId);
   }
 }

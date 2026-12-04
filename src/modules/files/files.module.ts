@@ -19,6 +19,7 @@ import { FileTrashController } from './file-trash.controller.js';
 import { FileTrashService } from './file-trash.service.js';
 import { FileTrashReconciler } from './file-trash-reconciler.js';
 import { ScannerModule } from '../../infrastructure/scanner/scanner.module.js';
+import { ThumbnailModule } from './thumbnail.module.js';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { ScannerModule } from '../../infrastructure/scanner/scanner.module.js';
     StorageModule,
     ScannerModule,
     DatabaseModule,
+    ThumbnailModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 20 }]),
   ],
   controllers: [FilesController, FileTrashController],
