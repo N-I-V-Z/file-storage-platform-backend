@@ -6,6 +6,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { PublicServiceUnavailableException } from './public-service-unavailable.exception.js';
 
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter<unknown> {
@@ -30,17 +31,22 @@ export class ApiExceptionFilter implements ExceptionFilter<unknown> {
     response.status(status).json({
       success: false,
       error: {
-        code: HttpStatus[status] ?? 'INTERNAL_SERVER_ERROR',
+        code:
+          exception instanceof PublicServiceUnavailableException
+            ? exception.publicCode
+            : (HttpStatus[status] ?? 'INTERNAL_SERVER_ERROR'),
         message:
-          status >= 500
-            ? status === HttpStatus.SERVICE_UNAVAILABLE
-              ? 'Service unavailable'
-              : 'Internal server error'
-            : status === HttpStatus.NOT_FOUND
-              ? 'Not Found'
-              : exception instanceof HttpException
-                ? exception.message
-                : 'Request failed',
+          exception instanceof PublicServiceUnavailableException
+            ? exception.message
+            : status >= 500
+              ? status === HttpStatus.SERVICE_UNAVAILABLE
+                ? 'Service unavailable'
+                : 'Internal server error'
+              : status === HttpStatus.NOT_FOUND
+                ? 'Not Found'
+                : exception instanceof HttpException
+                  ? exception.message
+                  : 'Request failed',
         details: services ? [services] : [],
       },
       path: request.originalUrl.split('?')[0],

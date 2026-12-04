@@ -39,7 +39,10 @@ export class ThumbnailWorkerService
       },
     );
     this.worker.on('error', (error) => this.logger.error(error.message));
-    this.worker.on('failed', (job) => {
+    this.worker.on('failed', (job, error) => {
+      this.logger.warn(
+        `Thumbnail job ${job?.data.fileId ?? 'unknown'} failed on attempt ${job?.attemptsMade ?? 0}/${job?.opts.attempts ?? 1}: ${error.message}`,
+      );
       if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
         void this.thumbnails
           .markFailed(job.data.fileId)
