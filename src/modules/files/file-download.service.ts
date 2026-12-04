@@ -48,6 +48,14 @@ function contentDisposition(filename: string): string {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
+function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  return header.split(',').some((candidate) => {
+    const value = candidate.trim();
+    return value === '*' || value.replace(/^W\//, '') === etag;
+  });
+}
+
 @Injectable()
 export class FileDownloadService {
   private activeDownloads = 0;
@@ -128,6 +136,13 @@ export class FileDownloadService {
           throw new ServiceUnavailableException('File object is inconsistent');
         }
         const etag = `"${file.sha256}"`;
+        if (matchesIfNoneMatch(request.headers['if-none-match'], etag)) {
+          response.status(304);
+          response.setHeader('ETag', etag);
+          response.setHeader('Cache-Control', 'private, no-store');
+          response.end();
+          return;
+        }
         const rangeHeader = request.headers.range;
         const ifRange = request.headers['if-range'];
         const useRange =
