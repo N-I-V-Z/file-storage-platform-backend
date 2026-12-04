@@ -17,4 +17,11 @@ export interface StorageAdapter {
     files: number;
     truncated: boolean;
   }>;
+  readThumbnail(id: string): Promise<Buffer | null>;
+  writeThumbnail(id: string, bytes: Buffer): Promise<void>;
+  removeThumbnail(id: string): Promise<void>;
+  thumbnailUsage(): Promise<{
+    bytes: number;
+    entries: { id: string; size: number; modifiedAt: number }[];
+  }>;
 }

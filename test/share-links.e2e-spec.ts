@@ -123,6 +123,12 @@ describe('scanned file share links (e2e)', () => {
     expect(download.body.equals(bytes)).toBe(true);
     expect(download.headers['cache-control']).toContain('no-store');
     expect(download.headers['referrer-policy']).toBe('no-referrer');
+    const unchanged = await request(app.getHttpServer())
+      .get('/api/v1/shared-files/download')
+      .set('Authorization', `Share ${token}`)
+      .set('If-None-Match', download.headers.etag as string)
+      .expect(304);
+    expect(unchanged.headers['referrer-policy']).toBe('no-referrer');
     const head = await request(app.getHttpServer())
       .head('/api/v1/shared-files/download')
       .set('Authorization', `Share ${token}`)
@@ -144,6 +150,7 @@ describe('scanned file share links (e2e)', () => {
     await request(app.getHttpServer())
       .get('/api/v1/shared-files/download')
       .set('Authorization', `Share ${token}`)
+      .set('If-None-Match', download.headers.etag as string)
       .expect(404);
   });
 

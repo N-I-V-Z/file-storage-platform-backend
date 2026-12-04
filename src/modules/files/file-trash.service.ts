@@ -86,6 +86,7 @@ export class FileTrashService {
   async processPurge(fileId: string) {
     const file = await this.files.findPurging(fileId);
     if (!file) return;
+    await this.storage.removeThumbnail(file.storageKey);
     await this.storage.remove(file.storageKey);
     await this.files.finalizePurge(fileId);
   }

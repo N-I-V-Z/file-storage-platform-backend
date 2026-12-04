@@ -179,6 +179,37 @@ describe('private streaming download (e2e)', () => {
     expect(response.body).toEqual({});
   });
 
+  it('returns 304 for matching conditional GET and HEAD before ranges', async () => {
+    const etag = `"${createHash('sha256').update(bytes).digest('hex')}"`;
+    for (const method of ['get', 'head'] as const) {
+      const response = await request(app.getHttpServer())
+        [method](path())
+        .set('Authorization', reader)
+        .set('If-None-Match', `"other", W/${etag}`)
+        .set('Range', 'bytes=0-0');
+      expect(response.status).toBe(304);
+      expect(response.headers.etag).toBe(etag);
+      expect(response.headers['cache-control']).toBe('private, no-store');
+      expect(response.headers['content-range']).toBeUndefined();
+      expect(response.headers['content-length']).toBeUndefined();
+    }
+    await request(app.getHttpServer())
+      .get(path())
+      .set('Authorization', reader)
+      .set('If-None-Match', '*')
+      .expect(304);
+    const changed = await request(app.getHttpServer())
+      .get(path())
+      .set('Authorization', reader)
+      .set('If-None-Match', '"other"')
+      .set('Range', 'bytes=0-0');
+    expect(changed.status).toBe(206);
+    await request(app.getHttpServer())
+      .get(path())
+      .set('If-None-Match', etag)
+      .expect(401);
+  });
+
   it('serves a single byte range and rejects invalid ranges', async () => {
     const range = await request(app.getHttpServer())
       .get(path())
