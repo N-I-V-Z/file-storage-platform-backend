@@ -18,6 +18,7 @@ import {
 } from '../../infrastructure/storage/storage-adapter.js';
 import { parseByteRange } from './byte-range.js';
 import { FilesRepository } from './files.repository.js';
+import { matchesIfNoneMatch } from './http-etag.js';
 
 function raceAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted)
@@ -46,14 +47,6 @@ function contentDisposition(filename: string): string {
     (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
   );
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
-}
-
-function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
-  if (!header) return false;
-  return header.split(',').some((candidate) => {
-    const value = candidate.trim();
-    return value === '*' || value.replace(/^W\//, '') === etag;
-  });
 }
 
 @Injectable()

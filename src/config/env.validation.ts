@@ -16,6 +16,7 @@ export interface ValidatedEnvironment {
   uploadTimeoutMs: number;
   maxConcurrentDownloads: number;
   downloadTimeoutMs: number;
+  thumbnailCacheMaxBytes: number;
   clamdHost: string;
   clamdPort: number;
   scanTimeoutMs: number;
@@ -164,6 +165,13 @@ export function validateEnvironment(
     1000,
     3_600_000,
   );
+  const thumbnailCacheMaxBytes = integerLimit(
+    source,
+    'THUMBNAIL_CACHE_MAX_BYTES',
+    512 * 1024 * 1024,
+    1024 * 1024,
+    Number.MAX_SAFE_INTEGER,
+  );
 
   const corsOrigins = required(source, 'CORS_ORIGINS')
     .split(',')
@@ -204,6 +212,7 @@ export function validateEnvironment(
     uploadTimeoutMs,
     maxConcurrentDownloads,
     downloadTimeoutMs,
+    thumbnailCacheMaxBytes,
     clamdHost,
     clamdPort,
     scanTimeoutMs,

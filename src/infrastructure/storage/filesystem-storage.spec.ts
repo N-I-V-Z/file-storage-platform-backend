@@ -33,6 +33,7 @@ describe('FilesystemStorage', () => {
       'processing',
       'quarantine',
       'temporary',
+      'thumbnail-cache',
     ]);
     const id = randomUUID();
     await pipeline(Readable.from(['file bytes']), storage.createTemporary(id));
