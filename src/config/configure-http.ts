@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
 import {
   INestApplication,
   RequestMethod,
@@ -18,6 +19,10 @@ export function configureHttp(
   app: INestApplication,
   config: ConfigService<ValidatedEnvironment, true>,
 ): void {
+  // Node's default request deadline can cut off a streamed 512 MiB body before
+  // the application-level upload deadline and scanner have a chance to finish.
+  const server = app.getHttpServer() as Server;
+  server.requestTimeout = config.getOrThrow('uploadTimeoutMs') + 60_000;
   app.use(helmet());
   app.use(cookieParser());
   app.useGlobalFilters(new ApiExceptionFilter());

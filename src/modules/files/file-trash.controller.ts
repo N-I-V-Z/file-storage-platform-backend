@@ -9,10 +9,19 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
+  UnauthorizedException,
+  UseGuards,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { CurrentUser } from '../auth/current-user.decorator.js';
+import { Public } from '../auth/public.decorator.js';
 import type { AuthPrincipal } from '../auth/auth.guard.js';
 import { FileListQueryDto } from './dto/file-list-query.dto.js';
+import {
+  FileDeleteGuard,
+  type FileDeleteRequest,
+} from './file-delete.guard.js';
 import { FileTrashService } from './file-trash.service.js';
 
 @Controller('projects/:projectId')
@@ -30,13 +39,17 @@ export class FileTrashController {
   }
 
   @Delete('files/:fileId')
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @UseGuards(ThrottlerGuard, FileDeleteGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   trashFile(
-    @CurrentUser() user: AuthPrincipal,
+    @Req() request: FileDeleteRequest,
     @Param('projectId', new ParseUUIDPipe()) projectId: string,
     @Param('fileId', new ParseUUIDPipe()) fileId: string,
   ) {
-    return this.trash.trash(user.userId, projectId, fileId);
+    if (!request.auditActor) throw new UnauthorizedException();
+    return this.trash.trash(request.auditActor, projectId, fileId);
   }
 
   @Post('trash/:fileId/restore')
@@ -51,12 +64,16 @@ export class FileTrashController {
   }
 
   @Delete('trash/:fileId')
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @UseGuards(ThrottlerGuard, FileDeleteGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   purge(
-    @CurrentUser() user: AuthPrincipal,
+    @Req() request: FileDeleteRequest,
     @Param('projectId', new ParseUUIDPipe()) projectId: string,
     @Param('fileId', new ParseUUIDPipe()) fileId: string,
   ) {
-    return this.trash.purge(user.userId, projectId, fileId);
+    if (!request.auditActor) throw new UnauthorizedException();
+    return this.trash.purge(request.auditActor, projectId, fileId);
   }
 }

@@ -342,4 +342,100 @@ describe('private file trash (e2e)', () => {
         .usedBytes,
     ).toBe(BigInt(0));
   });
+
+  it('lets a delete-scoped API key trash and purge only within its project', async () => {
+    const prisma = app.get(PrismaService);
+    const storage = app.get<StorageAdapter>(STORAGE_ADAPTER);
+    const storageKey = randomUUID();
+    await pipeline(
+      Readable.from(['%PDF-1.7']),
+      storage.createTemporary(storageKey),
+    );
+    await storage.promote(storageKey);
+    const file = await prisma.storedFile.create({
+      data: {
+        projectId,
+        storageKey,
+        originalName: 'api-cleanup.pdf',
+        contentType: 'application/pdf',
+        status: 'READY',
+        scannedAt: new Date(),
+        reservationBytes: 8n,
+        sizeBytes: 8n,
+        sha256: 'a'.repeat(64),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const before = await prisma.project.findUniqueOrThrow({
+      where: { id: projectId },
+    });
+    await prisma.project.update({
+      where: { id: projectId },
+      data: { usedBytes: { increment: 8n } },
+    });
+    const keysPath = `/api/v1/projects/${projectId}/api-keys`;
+    const writeKey = await request(app.getHttpServer())
+      .post(keysPath)
+      .set('Authorization', ownerAuth)
+      .send({ name: 'Writer only', scopes: ['files:write'] })
+      .expect(201);
+    const deleteKey = await request(app.getHttpServer())
+      .post(keysPath)
+      .set('Authorization', ownerAuth)
+      .send({ name: 'Cleanup', scopes: ['files:delete'] })
+      .expect(201);
+    const authorization = `ApiKey ${deleteKey.body.data.token as string}`;
+    const filePath = `/api/v1/projects/${projectId}/files/${file.id}`;
+    const trashPath = `/api/v1/projects/${projectId}/trash/${file.id}`;
+    await request(app.getHttpServer())
+      .delete(filePath)
+      .set('Authorization', `ApiKey ${writeKey.body.data.token as string}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .delete(filePath.replace(projectId, randomUUID()))
+      .set('Authorization', authorization)
+      .expect(403);
+    await request(app.getHttpServer())
+      .delete(filePath)
+      .set('Authorization', authorization)
+      .expect(204);
+    await request(app.getHttpServer())
+      .get(`/api/v1/projects/${projectId}/files/${file.id}/download`)
+      .set('Authorization', ownerAuth)
+      .expect(404);
+    await request(app.getHttpServer())
+      .delete(trashPath)
+      .set('Authorization', authorization)
+      .expect(204);
+    expect(
+      await prisma.storedFile.findUnique({ where: { id: file.id } }),
+    ).toBeNull();
+    expect(
+      (await prisma.project.findUniqueOrThrow({ where: { id: projectId } }))
+        .usedBytes,
+    ).toBe(before.usedBytes);
+    const events = await prisma.auditEvent.findMany({
+      where: {
+        resourceId: file.id,
+        action: { in: ['FILE_TRASHED', 'FILE_PURGE_REQUESTED'] },
+      },
+      orderBy: { occurredAt: 'asc' },
+    });
+    expect(
+      events.map(({ actorType, actorId }) => ({ actorType, actorId })),
+    ).toEqual([
+      { actorType: 'API_KEY', actorId: deleteKey.body.data.id },
+      { actorType: 'API_KEY', actorId: deleteKey.body.data.id },
+    ]);
+    await request(app.getHttpServer())
+      .delete(
+        `/api/v1/projects/${projectId}/api-keys/${deleteKey.body.data.id as string}`,
+      )
+      .set('Authorization', ownerAuth)
+      .expect(204);
+    await request(app.getHttpServer())
+      .delete(filePath)
+      .set('Authorization', authorization)
+      .expect(401);
+  });
 });

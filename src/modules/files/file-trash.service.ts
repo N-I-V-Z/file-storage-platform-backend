@@ -10,6 +10,7 @@ import {
   type StorageAdapter,
 } from '../../infrastructure/storage/storage-adapter.js';
 import { ProjectsService } from '../projects/projects.service.js';
+import type { FileActor } from './file-actor.js';
 import { FileListQueryDto } from './dto/file-list-query.dto.js';
 import { FilesRepository } from './files.repository.js';
 
@@ -45,15 +46,16 @@ export class FileTrashService {
     };
   }
 
-  async trash(ownerId: string, projectId: string, fileId: string) {
-    await this.projects.get(ownerId, projectId);
+  async trash(actor: FileActor, projectId: string, fileId: string) {
+    if (actor.actorType === 'USER')
+      await this.projects.get(actor.actorId, projectId);
     const now = new Date();
     const changed = await this.files.trash(
       projectId,
       fileId,
       now,
       new Date(now.getTime() + RETENTION_MS),
-      ownerId,
+      actor,
     );
     if (!changed) throw new NotFoundException('File not found');
   }
@@ -71,9 +73,10 @@ export class FileTrashService {
     return { id: fileId, status: 'ready' as const };
   }
 
-  async purge(ownerId: string, projectId: string, fileId: string) {
-    await this.projects.get(ownerId, projectId);
-    if (!(await this.files.claimPurge(projectId, fileId, ownerId))) {
+  async purge(actor: FileActor, projectId: string, fileId: string) {
+    if (actor.actorType === 'USER')
+      await this.projects.get(actor.actorId, projectId);
+    if (!(await this.files.claimPurge(projectId, fileId, actor))) {
       throw new NotFoundException('File not found in trash');
     }
     try {
