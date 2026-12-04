@@ -4,6 +4,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { FileListQueryDto } from './dto/file-list-query.dto.js';
 import type { StoredFileStatus } from '../../generated/prisma/enums.js';
 import { recordAudit } from '../audit/audit-writer.js';
+import type { FileActor } from './file-actor.js';
 
 @Injectable()
 export class FilesRepository {
@@ -82,7 +83,7 @@ export class FilesRepository {
     fileId: string,
     now: Date,
     purgeAfter: Date,
-    ownerId: string,
+    actor: FileActor,
   ) {
     return this.prisma.$transaction(async (tx) => {
       const changed = await tx.storedFile.updateMany({
@@ -96,8 +97,8 @@ export class FilesRepository {
       });
       await recordAudit(tx, {
         projectId,
-        actorType: 'USER',
-        actorId: ownerId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
         action: 'FILE_TRASHED',
         resourceId: fileId,
       });
@@ -135,7 +136,7 @@ export class FilesRepository {
     });
   }
 
-  async claimPurge(projectId: string, fileId: string, ownerId: string) {
+  async claimPurge(projectId: string, fileId: string, actor: FileActor) {
     return this.prisma.$transaction(async (tx) => {
       const changed = await tx.storedFile.updateMany({
         where: { id: fileId, projectId, status: 'TRASHED' },
@@ -144,8 +145,8 @@ export class FilesRepository {
       if (!changed.count) return false;
       await recordAudit(tx, {
         projectId,
-        actorType: 'USER',
-        actorId: ownerId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
         action: 'FILE_PURGE_REQUESTED',
         resourceId: fileId,
       });
