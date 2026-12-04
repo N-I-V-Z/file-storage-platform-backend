@@ -12,6 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import sharp from 'sharp';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
+import { PublicServiceUnavailableException } from '../../config/public-service-unavailable.exception.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import {
   STORAGE_ADAPTER,
@@ -23,6 +24,7 @@ import { ThumbnailQueueService } from './thumbnail-queue.service.js';
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 1024 * 1024;
+const PENDING_LIMIT_MS = 5 * 60_000;
 
 @Injectable()
 export class ThumbnailService {
@@ -42,7 +44,7 @@ export class ThumbnailService {
         status: 'READY',
         scannedAt: { not: null },
         contentType: { in: IMAGE_TYPES },
-        thumbnailStatus: { in: ['EVICTED', 'PENDING'] },
+        thumbnailStatus: 'EVICTED',
       },
       data: { thumbnailStatus: 'PENDING', thumbnailUpdatedAt: new Date() },
     });
@@ -83,6 +85,8 @@ export class ThumbnailService {
         thumbnailStatus: true,
         thumbnailSha256: true,
         thumbnailSizeBytes: true,
+        thumbnailUpdatedAt: true,
+        createdAt: true,
       },
     });
     if (!file) throw new NotFoundException('File not found');
@@ -138,6 +142,18 @@ export class ThumbnailService {
       });
     }
     await this.schedule(fileId);
+    if (
+      file.thumbnailStatus === 'PENDING' &&
+      (file.thumbnailUpdatedAt ?? file.createdAt).getTime() <
+        Date.now() - PENDING_LIMIT_MS
+    ) {
+      response.setHeader('Cache-Control', 'private, no-store');
+      response.setHeader('Retry-After', '30');
+      throw new PublicServiceUnavailableException(
+        'THUMBNAIL_PROCESSING_DELAYED',
+        'Thumbnail processing is delayed; retry later',
+      );
+    }
     response.status(202);
     response.setHeader('Cache-Control', 'private, no-store');
     response.setHeader('Retry-After', '2');
@@ -157,7 +173,7 @@ export class ThumbnailService {
     });
     if (!file) return;
     if (!file.sizeBytes || file.sizeBytes > BigInt(MAX_SOURCE_BYTES)) {
-      await this.markFailed(fileId);
+      await this.markFailed(fileId, 'source-size-limit');
       return;
     }
     let bytes: Buffer;
@@ -181,11 +197,11 @@ export class ThumbnailService {
       ) {
         throw error;
       }
-      await this.markFailed(fileId);
+      await this.markFailed(fileId, 'image-decode-error');
       return;
     }
     if (bytes.length > MAX_THUMBNAIL_BYTES) {
-      await this.markFailed(fileId);
+      await this.markFailed(fileId, 'thumbnail-size-limit');
       return;
     }
     await this.ensureCapacity(bytes.length);
@@ -202,11 +218,15 @@ export class ThumbnailService {
     if (!changed.count) await this.storage.removeThumbnail(file.storageKey);
   }
 
-  async markFailed(fileId: string): Promise<void> {
-    await this.prisma.storedFile.updateMany({
+  async markFailed(
+    fileId: string,
+    reason = 'job-retries-exhausted',
+  ): Promise<void> {
+    const result = await this.prisma.storedFile.updateMany({
       where: { id: fileId, thumbnailStatus: 'PENDING' },
       data: { thumbnailStatus: 'FAILED', thumbnailUpdatedAt: new Date() },
     });
+    if (result.count) this.logger.warn(`Thumbnail ${fileId} failed: ${reason}`);
   }
 
   async reconcile(): Promise<void> {
