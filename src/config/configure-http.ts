@@ -58,12 +58,25 @@ export function configureHttp(
   });
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
 
-  const document = SwaggerModule.createDocument(
+  const document = createOpenApiDocument(app);
+  SwaggerModule.setup('api/docs', app, document);
+}
+
+export function createOpenApiDocument(app: INestApplication) {
+  return SwaggerModule.createDocument(
     app,
     new DocumentBuilder()
       .setTitle('File Storage Platform API')
       .setVersion('1')
+      .addApiKey(
+        {
+          type: 'apiKey',
+          in: 'header',
+          name: 'Authorization',
+          description: 'Send Authorization: ApiKey <key>.',
+        },
+        'ProjectApiKey',
+      )
       .build(),
   );
-  SwaggerModule.setup('api/docs', app, document);
 }
