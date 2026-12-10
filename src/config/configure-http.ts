@@ -69,7 +69,12 @@ export function createOpenApiDocument(app: INestApplication) {
       .setTitle('File Storage Platform API')
       .setVersion('1')
       .addApiKey(
-        { type: 'apiKey', in: 'header', name: 'Authorization' },
+        {
+          type: 'apiKey',
+          in: 'header',
+          name: 'Authorization',
+          description: 'Send Authorization: ApiKey <key>.',
+        },
         'ProjectApiKey',
       )
       .build(),

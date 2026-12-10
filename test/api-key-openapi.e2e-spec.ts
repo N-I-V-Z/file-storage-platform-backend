@@ -1,17 +1,19 @@
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
-import {
-  configureHttp,
-  createOpenApiDocument,
-} from '../src/config/configure-http.js';
+import { configureHttp } from '../src/config/configure-http.js';
 import { ClamdProbe } from '../src/infrastructure/scanner/clamd-probe.js';
+import { UploadReconciler } from '../src/modules/files/upload-reconciler.js';
+import { FileTrashReconciler } from '../src/modules/files/file-trash-reconciler.js';
+import { AuditReconciler } from '../src/modules/audit/audit-reconciler.js';
 
 type Operation = {
   security?: Record<string, string[]>[];
   'x-required-scope'?: string;
+  requestBody?: { content?: Record<string, unknown> };
   responses: Record<string, { content?: Record<string, unknown> }>;
 };
 
@@ -22,9 +24,16 @@ describe('API key OpenAPI contract (e2e)', () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ClamdProbe)
       .useValue({ ping: vi.fn().mockResolvedValue(undefined) })
+      .overrideProvider(UploadReconciler)
+      .useValue({})
+      .overrideProvider(FileTrashReconciler)
+      .useValue({})
+      .overrideProvider(AuditReconciler)
+      .useValue({})
       .compile();
     app = module.createNestApplication();
     configureHttp(app, app.get(ConfigService));
+    await app.init();
   });
 
   afterAll(async () => {
@@ -32,11 +41,14 @@ describe('API key OpenAPI contract (e2e)', () => {
   });
 
   it('describes exactly the seven integration operations and their wire responses', async () => {
-    const body = createOpenApiDocument(app);
+    const { body } = await request(app.getHttpServer())
+      .get('/api/docs-json')
+      .expect(200);
     expect(body.components?.securitySchemes?.ProjectApiKey).toMatchObject({
       type: 'apiKey',
       in: 'header',
       name: 'Authorization',
+      description: 'Send Authorization: ApiKey <key>.',
     });
 
     const operations: [string, string, string, string[]][] = [
@@ -102,5 +114,22 @@ describe('API key OpenAPI contract (e2e)', () => {
         (body.paths[path].delete as Operation).responses['204'].content,
       ).toBeUndefined();
     }
+
+    const upload = body.paths['/api/v1/projects/{projectId}/files']
+      .post as Operation;
+    expect(upload.requestBody?.content?.['multipart/form-data']).toBeDefined();
+    const download = body.paths[
+      '/api/v1/projects/{projectId}/files/{fileId}/download'
+    ].get as Operation;
+    expect(
+      download.responses['200'].content?.['application/octet-stream'],
+    ).toBeDefined();
+    expect(
+      download.responses['206'].content?.['application/octet-stream'],
+    ).toBeDefined();
+    const thumbnail = body.paths[
+      '/api/v1/projects/{projectId}/files/{fileId}/thumbnail'
+    ].get as Operation;
+    expect(thumbnail.responses['200'].content?.['image/webp']).toBeDefined();
   });
 });

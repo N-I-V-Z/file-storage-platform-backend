@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import {
+  ApiBody,
+  ApiConsumes,
   ApiExtension,
   ApiHeader,
   ApiResponse,
@@ -52,6 +54,14 @@ export class FilesController {
   @Post()
   @ApiSecurity('ProjectApiKey')
   @ApiExtension('x-required-scope', 'files:write')
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: { file: { type: 'string', format: 'binary' } },
+      required: ['file'],
+    },
+  })
   @ApiHeader({ name: 'X-Folder-Name', required: false })
   @ApiHeader({ name: 'X-Content-SHA256', required: false })
   @ApiResponse({ status: 201, description: 'File metadata.' })
@@ -96,8 +106,24 @@ export class FilesController {
   @ApiHeader({ name: 'Range', required: false })
   @ApiHeader({ name: 'If-Range', required: false })
   @ApiHeader({ name: 'If-None-Match', required: false })
-  @ApiResponse({ status: 200, description: 'Binary file stream.' })
-  @ApiResponse({ status: 206, description: 'Binary partial file stream.' })
+  @ApiResponse({
+    status: 200,
+    description: 'Binary file stream.',
+    content: {
+      'application/octet-stream': {
+        schema: { type: 'string', format: 'binary' },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 206,
+    description: 'Binary partial file stream.',
+    content: {
+      'application/octet-stream': {
+        schema: { type: 'string', format: 'binary' },
+      },
+    },
+  })
   @ApiResponse({ status: 304, description: 'Not modified; no body.' })
   @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
   @ApiResponse({ status: 403, description: 'Wrong project or missing scope.' })
@@ -117,7 +143,13 @@ export class FilesController {
   @ApiSecurity('ProjectApiKey')
   @ApiExtension('x-required-scope', 'files:read')
   @ApiHeader({ name: 'If-None-Match', required: false })
-  @ApiResponse({ status: 200, description: 'Binary WebP thumbnail.' })
+  @ApiResponse({
+    status: 200,
+    description: 'Binary WebP thumbnail.',
+    content: {
+      'image/webp': { schema: { type: 'string', format: 'binary' } },
+    },
+  })
   @ApiResponse({ status: 202, description: 'Thumbnail is processing.' })
   @ApiResponse({ status: 304, description: 'Not modified; no body.' })
   @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
