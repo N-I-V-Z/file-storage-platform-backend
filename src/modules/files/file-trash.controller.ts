@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { ApiExtension, ApiResponse, ApiSecurity } from '@nestjs/swagger';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { Public } from '../auth/public.decorator.js';
 import type { AuthPrincipal } from '../auth/auth.guard.js';
@@ -39,6 +40,11 @@ export class FileTrashController {
   }
 
   @Delete('files/:fileId')
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:delete')
+  @ApiResponse({ status: 204, description: 'Moved to trash; no body.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
+  @ApiResponse({ status: 403, description: 'Wrong project or missing scope.' })
   @Public()
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileDeleteGuard)
@@ -64,6 +70,11 @@ export class FileTrashController {
   }
 
   @Delete('trash/:fileId')
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:delete')
+  @ApiResponse({ status: 204, description: 'Permanently deleted; no body.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
+  @ApiResponse({ status: 403, description: 'Wrong project or missing scope.' })
   @Public()
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileDeleteGuard)

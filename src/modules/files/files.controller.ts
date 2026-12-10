@@ -12,6 +12,12 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import {
+  ApiExtension,
+  ApiHeader,
+  ApiResponse,
+  ApiSecurity,
+} from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Public } from '../auth/public.decorator.js';
 import { FileDownloadGuard } from './file-download.guard.js';
@@ -44,6 +50,13 @@ export class FilesController {
   }
 
   @Post()
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:write')
+  @ApiHeader({ name: 'X-Folder-Name', required: false })
+  @ApiHeader({ name: 'X-Content-SHA256', required: false })
+  @ApiResponse({ status: 201, description: 'File metadata.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
+  @ApiResponse({ status: 403, description: 'Wrong project or missing scope.' })
   @Public()
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileUploadGuard)
@@ -55,6 +68,16 @@ export class FilesController {
   }
 
   @Head(':fileId/download')
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:read')
+  @ApiHeader({ name: 'Range', required: false })
+  @ApiHeader({ name: 'If-Range', required: false })
+  @ApiHeader({ name: 'If-None-Match', required: false })
+  @ApiResponse({ status: 200, description: 'File headers; no body.' })
+  @ApiResponse({ status: 206, description: 'Partial file headers; no body.' })
+  @ApiResponse({ status: 304, description: 'Not modified; no body.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
+  @ApiResponse({ status: 403, description: 'Wrong project or missing scope.' })
   @Public()
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileDownloadGuard)
@@ -68,6 +91,16 @@ export class FilesController {
   }
 
   @Get(':fileId/download')
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:read')
+  @ApiHeader({ name: 'Range', required: false })
+  @ApiHeader({ name: 'If-Range', required: false })
+  @ApiHeader({ name: 'If-None-Match', required: false })
+  @ApiResponse({ status: 200, description: 'Binary file stream.' })
+  @ApiResponse({ status: 206, description: 'Binary partial file stream.' })
+  @ApiResponse({ status: 304, description: 'Not modified; no body.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
+  @ApiResponse({ status: 403, description: 'Wrong project or missing scope.' })
   @Public()
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileDownloadGuard)
@@ -81,6 +114,14 @@ export class FilesController {
   }
 
   @Get(':fileId/thumbnail')
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:read')
+  @ApiHeader({ name: 'If-None-Match', required: false })
+  @ApiResponse({ status: 200, description: 'Binary WebP thumbnail.' })
+  @ApiResponse({ status: 202, description: 'Thumbnail is processing.' })
+  @ApiResponse({ status: 304, description: 'Not modified; no body.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
+  @ApiResponse({ status: 403, description: 'Wrong project or missing scope.' })
   @Public()
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileDownloadGuard)
