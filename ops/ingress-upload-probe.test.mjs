@@ -3,7 +3,11 @@ import { test } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { multipartStream, parseOptions } from './ingress-upload-probe.mjs';
+import {
+  multipartStream,
+  parseOptions,
+  runProbe,
+} from './ingress-upload-probe.mjs';
 
 const projectId = 'e012d5ed-0009-4696-9ee8-32e173125356';
 const env = {
@@ -45,6 +49,47 @@ test('probe streams a complete multipart request with an exact length', async ()
     assert.match(multipart.toString(), /name="file"; filename="probe.zip"/);
     assert.equal(multipart.includes(sample), true);
     assert.match(multipart.toString(), /--\r\n$/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('probe reports gateway response metadata without exposing credentials', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'fsp-ingress-'));
+  try {
+    const filePath = join(directory, 'sample.zip');
+    await writeFile(filePath, Buffer.from('PK\x03\x04sample'));
+    const options = parseOptions(
+      ['https://api.example.com', projectId, filePath],
+      env,
+    );
+    let calls = 0;
+    const fetcher = async (_url, request) => {
+      calls++;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ data: { accessToken: 'secret' } }),
+          {
+            status: 200,
+          },
+        );
+      }
+      assert.equal(request.headers.Authorization, 'Bearer secret');
+      return new Response('Bad Gateway', {
+        status: 502,
+        headers: {
+          'x-request-id': 'gateway-test-id',
+          server: 'gateway-test',
+          'content-type': 'text/plain',
+        },
+      });
+    };
+    const [result] = await runProbe(options, fetcher);
+    assert.equal(result.status, 502);
+    assert.equal(result.requestId, 'gateway-test-id');
+    assert.equal(result.server, 'gateway-test');
+    assert.equal(result.contentType, 'text/plain');
+    assert.equal(JSON.stringify(result).includes('secret'), false);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
