@@ -158,6 +158,17 @@ describe('AppController (e2e)', () => {
     expect(response.headers['access-control-allow-origin']).toBe(
       'http://localhost:3000',
     );
+    expect(response.headers['access-control-expose-headers']).toContain(
+      'X-Request-Id',
+    );
+  });
+
+  it('returns the same request ID in an API error body and header', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/not-found')
+      .expect(404);
+
+    expect(response.body.requestId).toBe(response.headers['x-request-id']);
   });
 
   it('serves the API specification', async () => {

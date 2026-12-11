@@ -132,19 +132,30 @@ export async function runProbe(options, fetcher = fetch) {
           },
         );
         const durationMs = Math.round(performance.now() - start);
+        const responseMetadata = {
+          requestId: response.headers.get('x-request-id'),
+          server: response.headers.get('server'),
+          contentType: response.headers.get('content-type'),
+        };
         if (response.status !== 201) {
           result = {
             upload: index + 1,
             status: response.status,
             code: await errorCode(response),
             durationMs,
+            ...responseMetadata,
           };
         } else {
           const data = await response.json();
           fileId = data.data?.id;
           if (typeof fileId !== 'string')
             throw new Error('Upload returned no file ID');
-          result = { upload: index + 1, status: 201, durationMs };
+          result = {
+            upload: index + 1,
+            status: 201,
+            durationMs,
+            ...responseMetadata,
+          };
         }
       } catch (error) {
         result = {
