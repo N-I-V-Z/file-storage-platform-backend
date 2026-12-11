@@ -84,7 +84,11 @@ export class ResumableUploadService {
       contentType: input.contentType,
       sizeBytes: input.sizeBytes,
     });
-    return this.view(session);
+    return {
+      ...this.view(session),
+      originalName: input.originalName,
+      contentType: input.contentType,
+    };
   }
 
   async complete(
@@ -145,11 +149,23 @@ export class ResumableUploadService {
         message: 'Upload session expired',
       });
     }
-    const view = this.view(session);
-    if (session.status === 'READY') {
-      const file = await this.repository.findFileMetadata(session.fileId);
-      if (file?.status === 'READY' && file.sizeBytes !== null && file.sha256) {
-        return { ...view, file: this.readyFile(file) };
+    const metadata = await this.repository.findFileMetadata(session.fileId);
+    const view = {
+      ...this.view(session),
+      ...(metadata
+        ? {
+            originalName: metadata.originalName,
+            contentType: metadata.contentType,
+          }
+        : {}),
+    };
+    if (session.status === 'READY' && metadata) {
+      if (
+        metadata.status === 'READY' &&
+        metadata.sizeBytes !== null &&
+        metadata.sha256
+      ) {
+        return { ...view, file: this.readyFile(metadata) };
       }
     }
     return view;

@@ -157,6 +157,8 @@ describe('resumable upload sessions (e2e)', () => {
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect(created.body.data).toMatchObject({
       state: 'uploading',
+      originalName: 'test.pdf',
+      contentType: 'application/pdf',
       partSizeBytes: 4_194_304,
       offsetBytes: 0,
     });
@@ -165,7 +167,13 @@ describe('resumable upload sessions (e2e)', () => {
       .get(`/api/v1/projects/${projectId}/upload-sessions/${id}`)
       .set('Authorization', auth)
       .expect(200);
-    expect(status.body.data).toMatchObject({ id, offsetBytes: 0, parts: [] });
+    expect(status.body.data).toMatchObject({
+      id,
+      originalName: 'test.pdf',
+      contentType: 'application/pdf',
+      offsetBytes: 0,
+      parts: [],
+    });
   });
 
   it('rejects a session larger than 512 MiB', async () => {
