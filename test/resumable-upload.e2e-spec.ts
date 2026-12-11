@@ -14,6 +14,11 @@ import { STORAGE_ADAPTER } from '../src/infrastructure/storage/storage-adapter.j
 import type { StorageAdapter } from '../src/infrastructure/storage/storage-adapter.js';
 import { vi } from 'vitest';
 import { UploadCapacityService } from '../src/modules/files/upload-capacity.service.js';
+import { UploadFinalizeQueueService } from '../src/modules/files/upload-finalize-queue.service.js';
+import { UploadFinalizeProcessor } from '../src/modules/files/upload-finalize-processor.service.js';
+import { ResumableUploadRepository } from '../src/modules/files/resumable-upload.repository.js';
+import { MALWARE_SCANNER } from '../src/infrastructure/scanner/scanner-adapter.js';
+import { ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler';
 
 describe('resumable upload sessions (e2e)', () => {
   let app: INestApplication;
@@ -21,6 +26,9 @@ describe('resumable upload sessions (e2e)', () => {
   let auth: string;
   let projectId: string;
   const email = `session-${randomUUID()}@example.com`;
+  const worker = { available: false };
+  let scannerMode: 'clean' | 'infected' | 'offline' = 'clean';
+  const throttleStorage = new ThrottlerStorageService();
 
   beforeAll(async () => {
     // Only fixtures created by this suite use the session- email prefix.
@@ -45,6 +53,20 @@ describe('resumable upload sessions (e2e)', () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(STORAGE_ADAPTER)
       .useFactory({ factory: () => new FilesystemStorage(root) })
+      .overrideProvider(UploadFinalizeQueueService)
+      .useValue({
+        isWorkerAlive: async () => worker.available,
+        enqueue: async () => undefined,
+      })
+      .overrideProvider(MALWARE_SCANNER)
+      .useValue({
+        scan: async () => {
+          if (scannerMode === 'offline') throw new Error('scanner offline');
+          return scannerMode;
+        },
+      })
+      .overrideProvider(ThrottlerStorage)
+      .useValue(throttleStorage)
       .compile();
     app = module.createNestApplication();
     configureHttp(app, app.get(ConfigService));
@@ -77,6 +99,50 @@ describe('resumable upload sessions (e2e)', () => {
     }
     if (root) await rm(root, { recursive: true, force: true });
   });
+
+  beforeEach(() => {
+    throttleStorage.storage.clear();
+    (
+      throttleStorage as unknown as { hitExpirations: Map<string, unknown> }
+    ).hitExpirations.clear();
+  });
+
+  async function uploadedSession(
+    name: string,
+    bytes: Buffer,
+    contentType = 'application/pdf',
+  ) {
+    const project = await request(app.getHttpServer())
+      .post('/api/v1/projects')
+      .set('Authorization', auth)
+      .send({ name })
+      .expect(201);
+    const id = project.body.data.id as string;
+    const base = `/api/v1/projects/${id}/upload-sessions`;
+    const created = await request(app.getHttpServer())
+      .post(base)
+      .set('Authorization', auth)
+      .send({
+        originalName: 'fixture.pdf',
+        contentType,
+        sizeBytes: bytes.length,
+      })
+      .expect(201);
+    const sessionId = created.body.data.id as string;
+    await request(app.getHttpServer())
+      .put(`${base}/${sessionId}/parts/0`)
+      .set('Authorization', auth)
+      .set('Content-Type', 'application/octet-stream')
+      .set('X-Content-SHA256', createHash('sha256').update(bytes).digest('hex'))
+      .send(bytes)
+      .expect(204);
+    return {
+      base,
+      sessionId,
+      fileId: created.body.data.fileId as string,
+      projectId: id,
+    };
+  }
 
   it('creates a reserved session with a 4 MiB part size and readable offset', async () => {
     const created = await request(app.getHttpServer())
@@ -343,6 +409,272 @@ describe('resumable upload sessions (e2e)', () => {
     }
   });
 
+  it('rejects incomplete completion and keeps the reserved file private', async () => {
+    const project = await request(app.getHttpServer())
+      .post('/api/v1/projects')
+      .set('Authorization', auth)
+      .send({ name: 'Completion' })
+      .expect(201);
+    const completionProjectId = project.body.data.id as string;
+    const base = `/api/v1/projects/${completionProjectId}/upload-sessions`;
+    const created = await request(app.getHttpServer())
+      .post(base)
+      .set('Authorization', auth)
+      .send({
+        originalName: 'pending.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 3,
+      })
+      .expect(201);
+    const sessionId = created.body.data.id as string;
+    await request(app.getHttpServer())
+      .post(`${base}/${sessionId}/complete`)
+      .set('Authorization', auth)
+      .send({})
+      .expect(409);
+    const listed = await request(app.getHttpServer())
+      .get(`/api/v1/projects/${completionProjectId}/files`)
+      .set('Authorization', auth)
+      .expect(200);
+    expect(JSON.stringify(listed.body.data)).not.toContain(
+      created.body.data.fileId,
+    );
+  });
+
+  it('returns 503 without a worker, then completes once and exposes READY metadata', async () => {
+    const project = await request(app.getHttpServer())
+      .post('/api/v1/projects')
+      .set('Authorization', auth)
+      .send({ name: 'Finalized' })
+      .expect(201);
+    const finalizeProjectId = project.body.data.id as string;
+    const base = `/api/v1/projects/${finalizeProjectId}/upload-sessions`;
+    const bytes = Buffer.from('%PDF-1.7\nfinalized bytes');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const created = await request(app.getHttpServer())
+      .post(base)
+      .set('Authorization', auth)
+      .send({
+        originalName: 'final.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: bytes.length,
+      })
+      .expect(201);
+    const id = created.body.data.id as string;
+    await request(app.getHttpServer())
+      .put(`${base}/${id}/parts/0`)
+      .set('Authorization', auth)
+      .set('Content-Type', 'application/octet-stream')
+      .set('X-Content-SHA256', sha256)
+      .send(bytes)
+      .expect(204);
+    await request(app.getHttpServer())
+      .post(`${base}/${id}/complete`)
+      .set('Authorization', auth)
+      .send({ sha256 })
+      .expect(503);
+    worker.available = true;
+    try {
+      await request(app.getHttpServer())
+        .post(`${base}/${id}/complete`)
+        .set('Authorization', auth)
+        .send({ sha256 })
+        .expect(202)
+        .expect('Retry-After', '2');
+      for (let index = 0; index < 30; index++) {
+        const status = await request(app.getHttpServer())
+          .get(`${base}/${id}`)
+          .set('Authorization', auth)
+          .expect(200);
+        expect(status.body.data.state).toBe('processing');
+      }
+      await request(app.getHttpServer())
+        .get(
+          `/api/v1/projects/${finalizeProjectId}/files/${created.body.data.fileId as string}/download`,
+        )
+        .set('Authorization', auth)
+        .expect(404);
+      await app.get(UploadFinalizeProcessor).process(id);
+      const ready = await request(app.getHttpServer())
+        .get(`${base}/${id}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(ready.body.data).toMatchObject({
+        state: 'ready',
+        file: {
+          id: created.body.data.fileId,
+          sizeBytes: bytes.length,
+          sha256,
+          status: 'ready',
+        },
+      });
+      const replay = await request(app.getHttpServer())
+        .post(`${base}/${id}/complete`)
+        .set('Authorization', auth)
+        .send({ sha256 })
+        .expect(200);
+      expect(replay.body.data).toMatchObject({
+        id: created.body.data.fileId,
+        sha256,
+      });
+      const prisma = app.get(PrismaService);
+      expect(
+        await prisma.auditEvent.count({
+          where: {
+            resourceId: created.body.data.fileId as string,
+            action: 'FILE_UPLOADED',
+          },
+        }),
+      ).toBe(1);
+    } finally {
+      worker.available = false;
+    }
+  });
+
+  it('fails an incorrect full checksum and releases its reservation', async () => {
+    worker.available = true;
+    try {
+      const fixture = await uploadedSession(
+        'Wrong full checksum',
+        Buffer.from('%PDF-bad checksum'),
+      );
+      await request(app.getHttpServer())
+        .post(`${fixture.base}/${fixture.sessionId}/complete`)
+        .set('Authorization', auth)
+        .send({ sha256: '0'.repeat(64) })
+        .expect(202);
+      await app.get(UploadFinalizeProcessor).process(fixture.sessionId);
+      const status = await request(app.getHttpServer())
+        .get(`${fixture.base}/${fixture.sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(status.body.data).toMatchObject({
+        state: 'failed',
+        failureCode: 'CHECKSUM_MISMATCH',
+      });
+      const project = await app
+        .get(PrismaService)
+        .project.findUniqueOrThrow({ where: { id: fixture.projectId } });
+      expect(project.reservedBytes).toBe(0n);
+    } finally {
+      worker.available = false;
+    }
+  });
+
+  it('recovers a crash after a verified object was promoted without duplicate audit', async () => {
+    worker.available = true;
+    try {
+      const bytes = Buffer.from('%PDF-crash recovery');
+      const fixture = await uploadedSession('Promote recovery', bytes);
+      await request(app.getHttpServer())
+        .post(`${fixture.base}/${fixture.sessionId}/complete`)
+        .set('Authorization', auth)
+        .send({})
+        .expect(202);
+      const repository = app.get(ResumableUploadRepository);
+      const file = await repository.findFileMetadata(fixture.fileId);
+      expect(file).not.toBeNull();
+      await repository.markVerified(
+        fixture.sessionId,
+        createHash('sha256').update(bytes).digest('hex'),
+      );
+      await app.get<StorageAdapter>(STORAGE_ADAPTER).promote(file!.storageKey);
+      await app.get(UploadFinalizeProcessor).process(fixture.sessionId);
+      await app.get(UploadFinalizeProcessor).process(fixture.sessionId);
+      const status = await request(app.getHttpServer())
+        .get(`${fixture.base}/${fixture.sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(status.body.data.state).toBe('ready');
+      expect(
+        await app.get(PrismaService).auditEvent.count({
+          where: { resourceId: fixture.fileId, action: 'FILE_UPLOADED' },
+        }),
+      ).toBe(1);
+    } finally {
+      worker.available = false;
+    }
+  });
+
+  it('marks bad signatures and infected files FAILED without retaining quota', async () => {
+    worker.available = true;
+    try {
+      for (const scenario of [
+        {
+          name: 'Bad signature',
+          bytes: Buffer.from('not a PDF'),
+          scanner: 'clean' as const,
+          code: 'INVALID_FILE_SIGNATURE',
+        },
+        {
+          name: 'Malware',
+          bytes: Buffer.from('%PDF-infected'),
+          scanner: 'infected' as const,
+          code: 'MALWARE_DETECTED',
+        },
+      ]) {
+        scannerMode = scenario.scanner;
+        const fixture = await uploadedSession(scenario.name, scenario.bytes);
+        await request(app.getHttpServer())
+          .post(`${fixture.base}/${fixture.sessionId}/complete`)
+          .set('Authorization', auth)
+          .send({})
+          .expect(202);
+        await app.get(UploadFinalizeProcessor).process(fixture.sessionId);
+        const status = await request(app.getHttpServer())
+          .get(`${fixture.base}/${fixture.sessionId}`)
+          .set('Authorization', auth)
+          .expect(200);
+        expect(status.body.data).toMatchObject({
+          state: 'failed',
+          failureCode: scenario.code,
+        });
+        const project = await app
+          .get(PrismaService)
+          .project.findUniqueOrThrow({ where: { id: fixture.projectId } });
+        expect(project.reservedBytes).toBe(0n);
+        expect(project.usedBytes).toBe(0n);
+      }
+    } finally {
+      scannerMode = 'clean';
+      worker.available = false;
+    }
+  });
+
+  it('keeps scanner outages retryable and finalizes after recovery', async () => {
+    worker.available = true;
+    scannerMode = 'offline';
+    try {
+      const fixture = await uploadedSession(
+        'Scanner retry',
+        Buffer.from('%PDF-retry'),
+      );
+      await request(app.getHttpServer())
+        .post(`${fixture.base}/${fixture.sessionId}/complete`)
+        .set('Authorization', auth)
+        .send({})
+        .expect(202);
+      await expect(
+        app.get(UploadFinalizeProcessor).process(fixture.sessionId),
+      ).rejects.toThrow('scanner offline');
+      const pending = await request(app.getHttpServer())
+        .get(`${fixture.base}/${fixture.sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(pending.body.data.state).toBe('processing');
+      scannerMode = 'clean';
+      await app.get(UploadFinalizeProcessor).process(fixture.sessionId);
+      const ready = await request(app.getHttpServer())
+        .get(`${fixture.base}/${fixture.sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(ready.body.data.state).toBe('ready');
+    } finally {
+      scannerMode = 'clean';
+      worker.available = false;
+    }
+  });
+
   it('reserves quota atomically across simultaneous session creation', async () => {
     const prisma = app.get(PrismaService);
     const project = await request(app.getHttpServer())
@@ -407,15 +739,15 @@ describe('resumable upload sessions (e2e)', () => {
       where: { projectId, status: 'UPLOADING' },
     });
     for (let index = existing; index < 8; index++) {
-      await request(app.getHttpServer())
+      const result = await request(app.getHttpServer())
         .post(path)
         .set('Authorization', auth)
         .send({
           originalName: `part-${index}.pdf`,
           contentType: 'application/pdf',
           sizeBytes: 1_000_000,
-        })
-        .expect(201);
+        });
+      expect(result.status, JSON.stringify(result.body)).toBe(201);
     }
     const before = await prisma.project.findUniqueOrThrow({
       where: { id: projectId },

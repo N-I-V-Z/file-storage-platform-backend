@@ -21,6 +21,7 @@ import {
 } from './file-upload.guard.js';
 import { CreateUploadSessionDto } from './dto/create-upload-session.dto.js';
 import { ResumableUploadService } from './resumable-upload.service.js';
+import { CompleteUploadSessionDto } from './dto/complete-upload-session.dto.js';
 import type { Response } from 'express';
 
 @Controller('projects/:projectId/upload-sessions')
@@ -86,5 +87,35 @@ export class ResumableUploadController {
       request,
     );
     response.setHeader('Upload-Offset', String(offset));
+  }
+
+  @Post(':sessionId/complete')
+  @Public()
+  @HttpCode(202)
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:write')
+  @ApiResponse({
+    status: 202,
+    description: 'Completion accepted; poll the session after Retry-After.',
+  })
+  @ApiResponse({ status: 200, description: 'Already ready file metadata.' })
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @UseGuards(ThrottlerGuard, FileUploadGuard)
+  async complete(
+    @Param('projectId', new ParseUUIDPipe()) projectId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
+    @Req() request: UploadAuditRequest,
+    @Body() input: CompleteUploadSessionDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const outcome = await this.uploads.complete(
+      projectId,
+      sessionId,
+      request.auditActor!,
+      input?.sha256,
+    );
+    if ('status' in outcome) response.status(200);
+    else response.setHeader('Retry-After', '2');
+    return outcome;
   }
 }

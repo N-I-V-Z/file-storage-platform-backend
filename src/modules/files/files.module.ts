@@ -25,6 +25,8 @@ import { ResumableUploadController } from './resumable-upload.controller.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
 import { ResumableUploadService } from './resumable-upload.service.js';
 import { UploadCapacityService } from './upload-capacity.service.js';
+import { UploadFinalizeQueueService } from './upload-finalize-queue.service.js';
+import { UploadFinalizeProcessor } from './upload-finalize-processor.service.js';
 
 @Module({
   imports: [
@@ -58,7 +60,15 @@ import { UploadCapacityService } from './upload-capacity.service.js';
     ResumableUploadRepository,
     ResumableUploadService,
     UploadCapacityService,
+    UploadFinalizeQueueService,
+    UploadFinalizeProcessor,
   ],
-  exports: [FilesService, FileDownloadService],
+  exports: [
+    FilesService,
+    FileDownloadService,
+    UploadFinalizeProcessor,
+    ResumableUploadRepository,
+    UploadFinalizeQueueService,
+  ],
 })
 export class FilesModule {}

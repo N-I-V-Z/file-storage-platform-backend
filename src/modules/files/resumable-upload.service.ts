@@ -7,6 +7,7 @@ import {
   Injectable,
   NotFoundException,
   PayloadTooLargeException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
@@ -20,6 +21,8 @@ import {
   type StorageAdapter,
 } from '../../infrastructure/storage/storage-adapter.js';
 import { UploadCapacityService } from './upload-capacity.service.js';
+import { UploadFinalizeQueueService } from './upload-finalize-queue.service.js';
+import type { ReadyFile } from './interfaces/ready-file.js';
 import {
   ResumableUploadRepository,
   type UploadActor,
@@ -37,6 +40,7 @@ export class ResumableUploadService {
     private readonly folders: FoldersService,
     private readonly capacity: UploadCapacityService,
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
+    private readonly finalizer: UploadFinalizeQueueService,
   ) {}
 
   async create(
@@ -81,6 +85,46 @@ export class ResumableUploadService {
     return this.view(session);
   }
 
+  async complete(
+    projectId: string,
+    id: string,
+    actor: UploadActor,
+    expectedSha256?: string,
+  ): Promise<{ state: 'processing'; id: string } | ReadyFile> {
+    await this.get(projectId, id, actor);
+    const session = await this.repository.find(projectId, id);
+    if (!session) throw new NotFoundException('Upload session not found');
+    if (session.status === 'READY') {
+      const file = await this.repository.findFileMetadata(session.fileId);
+      if (
+        !file ||
+        file.status !== 'READY' ||
+        file.sizeBytes === null ||
+        !file.sha256
+      )
+        throw new ConflictException('Ready file is unavailable');
+      return this.readyFile(file);
+    }
+    if (session.status === 'PROCESSING' || session.status === 'VERIFIED')
+      return { id, state: 'processing' };
+    if (session.status !== 'UPLOADING')
+      throw new ConflictException('Upload session cannot be completed');
+    if (session.offsetBytes !== session.sizeBytes)
+      throw new ConflictException('Upload is incomplete');
+    if (!(await this.finalizer.isWorkerAlive()))
+      throw new ServiceUnavailableException('Upload finalizer is unavailable');
+    if (!(await this.repository.beginProcessing(id, expectedSha256)))
+      throw new ConflictException('Upload session changed');
+    try {
+      await this.finalizer.enqueue(id);
+    } catch {
+      throw new ServiceUnavailableException(
+        'Upload finalizer queue is unavailable',
+      );
+    }
+    return { id, state: 'processing' };
+  }
+
   async get(projectId: string, id: string, actor: UploadActor) {
     const session = await this.repository.find(projectId, id);
     if (
@@ -96,7 +140,14 @@ export class ResumableUploadService {
         message: 'Upload session expired',
       });
     }
-    return this.view(session);
+    const view = this.view(session);
+    if (session.status === 'READY') {
+      const file = await this.repository.findFileMetadata(session.fileId);
+      if (file?.status === 'READY' && file.sizeBytes !== null && file.sha256) {
+        return { ...view, file: this.readyFile(file) };
+      }
+    }
+    return view;
   }
 
   async putPart(
@@ -255,6 +306,24 @@ export class ResumableUploadService {
         sha256: part.sha256,
       })),
       failureCode: session.failureCode ?? undefined,
+    };
+  }
+
+  private readyFile(
+    file: NonNullable<
+      Awaited<ReturnType<ResumableUploadRepository['findFileMetadata']>>
+    >,
+  ): ReadyFile {
+    return {
+      id: file.id,
+      projectId: file.projectId,
+      folderId: file.folderId,
+      originalName: file.originalName,
+      contentType: file.contentType,
+      sizeBytes: Number(file.sizeBytes),
+      sha256: file.sha256!,
+      status: 'ready',
+      createdAt: file.createdAt,
     };
   }
 }

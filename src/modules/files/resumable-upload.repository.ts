@@ -134,4 +134,67 @@ export class ResumableUploadRepository {
       select: { storageKey: true },
     });
   }
+
+  findSession(id: string) {
+    return this.prisma.uploadSession.findUnique({ where: { id } });
+  }
+
+  findFileMetadata(fileId: string) {
+    return this.prisma.storedFile.findUnique({ where: { id: fileId } });
+  }
+
+  async beginProcessing(id: string, expectedSha256?: string): Promise<boolean> {
+    const deadline = new Date(Date.now() + 30 * 60_000);
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.uploadSession.updateMany({
+        where: { id, status: 'UPLOADING', expiresAt: { gt: new Date() } },
+        data: {
+          status: 'PROCESSING',
+          fullSha256: expectedSha256 ?? null,
+          processingDeadline: deadline,
+        },
+      });
+      if (changed.count === 0) return false;
+      const session = await tx.uploadSession.findUniqueOrThrow({
+        where: { id },
+      });
+      await tx.storedFile.update({
+        where: { id: session.fileId },
+        data: { expiresAt: deadline },
+      });
+      return true;
+    });
+  }
+
+  markVerified(id: string, sha256: string) {
+    return this.prisma.uploadSession.updateMany({
+      where: { id, status: 'PROCESSING' },
+      data: { status: 'VERIFIED', fullSha256: sha256 },
+    });
+  }
+
+  markReady(id: string) {
+    return this.prisma.uploadSession.updateMany({
+      where: { id, status: { in: ['PROCESSING', 'VERIFIED'] } },
+      data: { status: 'READY' },
+    });
+  }
+
+  markFailed(id: string, failureCode: string) {
+    return this.prisma.uploadSession.updateMany({
+      where: { id, status: { in: ['PROCESSING', 'VERIFIED'] } },
+      data: { status: 'FAILED', failureCode },
+    });
+  }
+
+  listProcessing(now: Date) {
+    return this.prisma.uploadSession.findMany({
+      where: {
+        status: { in: ['PROCESSING', 'VERIFIED'] },
+        processingDeadline: { gt: now },
+      },
+      select: { id: true },
+      take: 100,
+    });
+  }
 }
