@@ -13,7 +13,7 @@ describe('ApiExceptionFilter', () => {
     const host = {
       switchToHttp: () => ({
         getRequest: () => ({ originalUrl: '/api/v1/files/thumbnail' }),
-        getResponse: () => ({ status }),
+        getResponse: () => ({ status, getHeader: () => 'request-123' }),
       }),
     } as unknown as ArgumentsHost;
     const filter = new ApiExceptionFilter();
@@ -28,6 +28,7 @@ describe('ApiExceptionFilter', () => {
     expect(status).toHaveBeenCalledWith(503);
     expect(json).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        requestId: 'request-123',
         error: expect.objectContaining({
           code: 'THUMBNAIL_PROCESSING_DELAYED',
           message: 'Thumbnail processing is delayed; retry later',

@@ -30,6 +30,7 @@ export class ApiExceptionFilter implements ExceptionFilter<unknown> {
 
     response.status(status).json({
       success: false,
+      requestId: response.getHeader('x-request-id'),
       error: {
         code:
           exception instanceof PublicServiceUnavailableException
