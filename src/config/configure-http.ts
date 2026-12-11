@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import {
   INestApplication,
+  Logger,
   RequestMethod,
   VersioningType,
   ValidationPipe,
@@ -19,6 +20,7 @@ export function configureHttp(
   app: INestApplication,
   config: ConfigService<ValidatedEnvironment, true>,
 ): void {
+  const requestLogger = new Logger('HttpAccess');
   // Node's default request deadline can cut off a streamed 512 MiB body before
   // the application-level upload deadline and scanner have a chance to finish.
   const server = app.getHttpServer() as Server;
@@ -34,8 +36,34 @@ export function configureHttp(
       transform: true,
     }),
   );
-  app.use((_request: Request, response: Response, next: NextFunction) => {
-    response.setHeader('x-request-id', randomUUID());
+  app.use((request: Request, response: Response, next: NextFunction) => {
+    const requestId = randomUUID();
+    const startedAt = performance.now();
+    response.setHeader('x-request-id', requestId);
+    let logged = false;
+    const logCompletion = (outcome: 'finished' | 'closed') => {
+      if (logged) return;
+      logged = true;
+      const gatewayId = request.get('x-gateway-request-id');
+      const route = request.route as { path?: unknown } | undefined;
+      requestLogger.log(
+        JSON.stringify({
+          event: 'http_request',
+          requestId,
+          gatewayRequestId:
+            gatewayId && /^[0-9a-f-]{36}$/i.test(gatewayId)
+              ? gatewayId
+              : undefined,
+          method: request.method,
+          route: typeof route?.path === 'string' ? route.path : '[unmatched]',
+          status: response.statusCode,
+          durationMs: Math.round(performance.now() - startedAt),
+          outcome,
+        }),
+      );
+    };
+    response.once('finish', () => logCompletion('finished'));
+    response.once('close', () => logCompletion('closed'));
     next();
   });
   app.enableCors({
@@ -47,6 +75,7 @@ export function configureHttp(
       'Content-Type',
       'Accept-Ranges',
       'ETag',
+      'X-Request-Id',
     ],
   });
   app.setGlobalPrefix('api', {
