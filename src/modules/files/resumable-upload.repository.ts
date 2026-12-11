@@ -197,4 +197,61 @@ export class ResumableUploadRepository {
       take: 100,
     });
   }
+
+  markCancelled(id: string) {
+    return this.prisma.uploadSession.updateMany({
+      where: { id, status: 'UPLOADING' },
+      data: { status: 'CANCELLED' },
+    });
+  }
+
+  listExpired(now: Date) {
+    return this.prisma.uploadSession.findMany({
+      where: {
+        OR: [
+          { status: 'UPLOADING', expiresAt: { lte: now } },
+          {
+            status: { in: ['PROCESSING', 'VERIFIED'] },
+            processingDeadline: { lte: now },
+          },
+        ],
+      },
+      take: 100,
+    });
+  }
+
+  expireUploading(id: string, now: Date) {
+    return this.prisma.uploadSession.updateMany({
+      where: { id, status: 'UPLOADING', expiresAt: { lte: now } },
+      data: { status: 'EXPIRED', failureCode: 'UPLOAD_SESSION_EXPIRED' },
+    });
+  }
+
+  failTimedOutProcessing(id: string, now: Date) {
+    return this.prisma.uploadSession.updateMany({
+      where: {
+        id,
+        status: { in: ['PROCESSING', 'VERIFIED'] },
+        processingDeadline: { lte: now },
+      },
+      data: { status: 'FAILED', failureCode: 'PROCESSING_TIMEOUT' },
+    });
+  }
+
+  listOldTombstones(before: Date) {
+    return this.prisma.uploadSession.findMany({
+      where: {
+        status: { in: ['CANCELLED', 'FAILED', 'EXPIRED'] },
+        updatedAt: { lte: before },
+      },
+      select: { id: true, fileId: true },
+      take: 100,
+    });
+  }
+
+  removeTombstone(id: string) {
+    return this.prisma.uploadSession.deleteMany({
+      where: { id, status: { in: ['CANCELLED', 'FAILED', 'EXPIRED'] } },
+    });
+  }
 }

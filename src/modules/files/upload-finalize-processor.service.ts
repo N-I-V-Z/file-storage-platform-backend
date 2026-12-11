@@ -51,6 +51,18 @@ export class UploadFinalizeProcessor {
       await this.sessions.markFailed(sessionId, 'FILE_UNAVAILABLE');
       return;
     }
+    if (
+      session.processingDeadline &&
+      session.processingDeadline <= new Date()
+    ) {
+      await this.fail(
+        sessionId,
+        file.id,
+        file.storageKey,
+        'PROCESSING_TIMEOUT',
+      );
+      return;
+    }
     if (session.status === 'PROCESSING') {
       const digest = createHash('sha256');
       let size = 0;
@@ -123,7 +135,22 @@ export class UploadFinalizeProcessor {
         );
         return;
       }
-      await this.sessions.markVerified(sessionId, sha256);
+      const changed = await this.sessions.markVerified(sessionId, sha256);
+      if (changed.count !== 1) return;
+    }
+    const beforePromote = await this.sessions.findSession(sessionId);
+    if (beforePromote?.status !== 'VERIFIED') return;
+    if (
+      beforePromote.processingDeadline &&
+      beforePromote.processingDeadline <= new Date()
+    ) {
+      await this.fail(
+        sessionId,
+        file.id,
+        file.storageKey,
+        'PROCESSING_TIMEOUT',
+      );
+      return;
     }
     try {
       await this.storage.promote(file.storageKey);
@@ -133,7 +160,12 @@ export class UploadFinalizeProcessor {
       await object.close();
     }
     const verified = await this.sessions.findSession(sessionId);
-    if (!verified?.fullSha256) throw new Error('Verified checksum missing');
+    if (verified?.status !== 'VERIFIED' || !verified.fullSha256) {
+      const current = await this.sessions.findFileMetadata(file.id);
+      if (current?.status !== 'READY')
+        await this.storage.remove(file.storageKey);
+      return;
+    }
     const ready = await this.quotas.finalize(
       file.id,
       session.sizeBytes,

@@ -17,6 +17,7 @@ import { UploadCapacityService } from '../src/modules/files/upload-capacity.serv
 import { UploadFinalizeQueueService } from '../src/modules/files/upload-finalize-queue.service.js';
 import { UploadFinalizeProcessor } from '../src/modules/files/upload-finalize-processor.service.js';
 import { ResumableUploadRepository } from '../src/modules/files/resumable-upload.repository.js';
+import { UploadReconciler } from '../src/modules/files/upload-reconciler.js';
 import { MALWARE_SCANNER } from '../src/infrastructure/scanner/scanner-adapter.js';
 import { ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler';
 
@@ -204,6 +205,10 @@ describe('resumable upload sessions (e2e)', () => {
     const path = `${base}/${created.body.data.id as string}`;
     await request(app.getHttpServer())
       .get(path)
+      .set('Authorization', `ApiKey ${other.body.data.token as string}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .delete(path)
       .set('Authorization', `ApiKey ${other.body.data.token as string}`)
       .expect(404);
     await request(app.getHttpServer())
@@ -494,6 +499,10 @@ describe('resumable upload sessions (e2e)', () => {
         )
         .set('Authorization', auth)
         .expect(404);
+      await request(app.getHttpServer())
+        .delete(`${base}/${id}`)
+        .set('Authorization', auth)
+        .expect(409);
       await app.get(UploadFinalizeProcessor).process(id);
       const ready = await request(app.getHttpServer())
         .get(`${base}/${id}`)
@@ -513,6 +522,10 @@ describe('resumable upload sessions (e2e)', () => {
         .set('Authorization', auth)
         .send({ sha256 })
         .expect(200);
+      await request(app.getHttpServer())
+        .delete(`${base}/${id}`)
+        .set('Authorization', auth)
+        .expect(409);
       expect(replay.body.data).toMatchObject({
         id: created.body.data.fileId,
         sha256,
@@ -671,6 +684,128 @@ describe('resumable upload sessions (e2e)', () => {
       expect(ready.body.data.state).toBe('ready');
     } finally {
       scannerMode = 'clean';
+      worker.available = false;
+    }
+  });
+
+  it('cancels an active session idempotently and releases temporary bytes and quota', async () => {
+    const fixture = await uploadedSession(
+      'Cancelled upload',
+      Buffer.from('%PDF-cancel'),
+    );
+    await request(app.getHttpServer())
+      .delete(`/api/v1/projects/${fixture.projectId}`)
+      .set('Authorization', auth)
+      .expect(409);
+    await request(app.getHttpServer())
+      .delete(`${fixture.base}/${fixture.sessionId}`)
+      .set('Authorization', auth)
+      .expect(204);
+    await request(app.getHttpServer())
+      .delete(`${fixture.base}/${fixture.sessionId}`)
+      .set('Authorization', auth)
+      .expect(204);
+    const project = await app
+      .get(PrismaService)
+      .project.findUniqueOrThrow({ where: { id: fixture.projectId } });
+    expect(project.reservedBytes).toBe(0n);
+    expect(project.usedBytes).toBe(0n);
+    const status = await request(app.getHttpServer())
+      .get(`${fixture.base}/${fixture.sessionId}`)
+      .set('Authorization', auth)
+      .expect(200);
+    expect(status.body.data.state).toBe('cancelled');
+  });
+
+  it('retries file cleanup after temporary storage fails once', async () => {
+    const fixture = await uploadedSession(
+      'Cleanup retry',
+      Buffer.from('%PDF-cleanup'),
+    );
+    const storage = app.get<StorageAdapter>(STORAGE_ADAPTER);
+    const originalRemove = storage.remove.bind(storage);
+    const remove = vi
+      .spyOn(storage, 'remove')
+      .mockRejectedValueOnce(new Error('temporary I/O failure'))
+      .mockImplementation(originalRemove);
+    try {
+      await request(app.getHttpServer())
+        .delete(`${fixture.base}/${fixture.sessionId}`)
+        .set('Authorization', auth)
+        .expect(204);
+      const before = await app
+        .get(PrismaService)
+        .project.findUniqueOrThrow({ where: { id: fixture.projectId } });
+      expect(before.reservedBytes).toBeGreaterThan(0n);
+      await app.get(UploadReconciler).run();
+      const after = await app
+        .get(PrismaService)
+        .project.findUniqueOrThrow({ where: { id: fixture.projectId } });
+      expect(after.reservedBytes).toBe(0n);
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
+  it('expires uploading sessions but preserves processing until its own deadline', async () => {
+    const prisma = app.get(PrismaService);
+    const active = await uploadedSession(
+      'Expired upload',
+      Buffer.from('%PDF-expire'),
+    );
+    await prisma.uploadSession.update({
+      where: { id: active.sessionId },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    await app.get(UploadReconciler).run();
+    await request(app.getHttpServer())
+      .get(`${active.base}/${active.sessionId}`)
+      .set('Authorization', auth)
+      .expect(410);
+    const expiredProject = await prisma.project.findUniqueOrThrow({
+      where: { id: active.projectId },
+    });
+    expect(expiredProject.reservedBytes).toBe(0n);
+
+    worker.available = true;
+    try {
+      const processing = await uploadedSession(
+        'Processing expiry',
+        Buffer.from('%PDF-processing'),
+      );
+      await request(app.getHttpServer())
+        .post(`${processing.base}/${processing.sessionId}/complete`)
+        .set('Authorization', auth)
+        .send({})
+        .expect(202);
+      await prisma.uploadSession.update({
+        where: { id: processing.sessionId },
+        data: { expiresAt: new Date(Date.now() - 1000) },
+      });
+      await app.get(UploadReconciler).run();
+      const stillProcessing = await request(app.getHttpServer())
+        .get(`${processing.base}/${processing.sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(stillProcessing.body.data.state).toBe('processing');
+      await prisma.uploadSession.update({
+        where: { id: processing.sessionId },
+        data: { processingDeadline: new Date(Date.now() - 1000) },
+      });
+      await app.get(UploadReconciler).run();
+      const failed = await request(app.getHttpServer())
+        .get(`${processing.base}/${processing.sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(failed.body.data).toMatchObject({
+        state: 'failed',
+        failureCode: 'PROCESSING_TIMEOUT',
+      });
+      const project = await prisma.project.findUniqueOrThrow({
+        where: { id: processing.projectId },
+      });
+      expect(project.reservedBytes).toBe(0n);
+    } finally {
       worker.available = false;
     }
   });

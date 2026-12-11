@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Param,
@@ -117,5 +118,24 @@ export class ResumableUploadController {
     if ('status' in outcome) response.status(200);
     else response.setHeader('Retry-After', '2');
     return outcome;
+  }
+
+  @Delete(':sessionId')
+  @Public()
+  @HttpCode(204)
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:write')
+  @ApiResponse({
+    status: 204,
+    description: 'Active session cancelled, or already cancelled.',
+  })
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @UseGuards(ThrottlerGuard, FileUploadGuard)
+  cancel(
+    @Param('projectId', new ParseUUIDPipe()) projectId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
+    @Req() request: UploadAuditRequest,
+  ) {
+    return this.uploads.cancel(projectId, sessionId, request.auditActor!);
   }
 }

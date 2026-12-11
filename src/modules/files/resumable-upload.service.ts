@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import type { Request } from 'express';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
 import { FoldersService } from '../folders/folders.service.js';
+import { QuotasRepository } from '../quotas/quotas.repository.js';
 import { supportsMimeType } from './file-signatures.js';
 import type { CreateUploadSessionDto } from './dto/create-upload-session.dto.js';
 import {
@@ -41,6 +42,7 @@ export class ResumableUploadService {
     private readonly capacity: UploadCapacityService,
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     private readonly finalizer: UploadFinalizeQueueService,
+    private readonly quotas: QuotasRepository,
   ) {}
 
   async create(
@@ -134,7 +136,10 @@ export class ResumableUploadService {
     ) {
       throw new NotFoundException('Upload session not found');
     }
-    if (session.status === 'UPLOADING' && session.expiresAt <= new Date()) {
+    if (
+      session.status === 'EXPIRED' ||
+      (session.status === 'UPLOADING' && session.expiresAt <= new Date())
+    ) {
       throw new GoneException({
         code: 'UPLOAD_SESSION_EXPIRED',
         message: 'Upload session expired',
@@ -148,6 +153,36 @@ export class ResumableUploadService {
       }
     }
     return view;
+  }
+
+  isSessionActive(id: string): boolean {
+    return this.activeSessions.has(id);
+  }
+
+  async cancel(
+    projectId: string,
+    id: string,
+    actor: UploadActor,
+  ): Promise<void> {
+    await this.get(projectId, id, actor);
+    const session = await this.repository.find(projectId, id);
+    if (!session) throw new NotFoundException('Upload session not found');
+    if (session.status === 'CANCELLED') return;
+    if (session.status !== 'UPLOADING' || this.activeSessions.has(id)) {
+      throw new ConflictException('Upload session cannot be cancelled');
+    }
+    const changed = await this.repository.markCancelled(id);
+    if (changed.count !== 1)
+      throw new ConflictException('Upload session changed');
+    const file = await this.repository.findFileMetadata(session.fileId);
+    if (!file) return;
+    await this.quotas.markAbandoned(file.id);
+    try {
+      await this.storage.remove(file.storageKey);
+      await this.quotas.releaseAbandoned(file.id);
+    } catch {
+      // The upload reconciler retries ABANDONED files after storage recovers.
+    }
   }
 
   async putPart(
