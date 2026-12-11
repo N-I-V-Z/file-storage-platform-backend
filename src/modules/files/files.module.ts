@@ -24,6 +24,7 @@ import { ThumbnailModule } from './thumbnail.module.js';
 import { ResumableUploadController } from './resumable-upload.controller.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
 import { ResumableUploadService } from './resumable-upload.service.js';
+import { UploadCapacityService } from './upload-capacity.service.js';
 
 @Module({
   imports: [
@@ -56,6 +57,7 @@ import { ResumableUploadService } from './resumable-upload.service.js';
     UploadReconciler,
     ResumableUploadRepository,
     ResumableUploadService,
+    UploadCapacityService,
   ],
   exports: [FilesService, FileDownloadService],
 })

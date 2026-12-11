@@ -103,4 +103,35 @@ export class ResumableUploadRepository {
       include: { parts: { orderBy: { number: 'asc' } } },
     });
   }
+
+  async acknowledgePart(
+    sessionId: string,
+    number: number,
+    offset: number,
+    sizeBytes: number,
+    sha256: string,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.uploadSession.updateMany({
+        where: {
+          id: sessionId,
+          status: 'UPLOADING',
+          offsetBytes: BigInt(offset),
+        },
+        data: { offsetBytes: BigInt(offset + sizeBytes) },
+      });
+      if (changed.count !== 1) return false;
+      await tx.uploadPart.create({
+        data: { sessionId, number, sizeBytes, sha256 },
+      });
+      return true;
+    });
+  }
+
+  findFile(fileId: string) {
+    return this.prisma.storedFile.findUnique({
+      where: { id: fileId },
+      select: { storageKey: true },
+    });
+  }
 }

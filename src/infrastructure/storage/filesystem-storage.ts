@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   lstat,
   mkdir,
@@ -13,6 +13,7 @@ import {
 } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { StorageAdapter } from './storage-adapter.js';
+import type { Readable } from 'node:stream';
 
 const STORAGE_DIRECTORIES = [
   'objects',
@@ -56,6 +57,56 @@ export class FilesystemStorage implements StorageAdapter {
     return createReadStream(this.temporaryPath(id), {
       highWaterMark: 64 * 1024,
     });
+  }
+
+  async writeTemporaryPart(
+    id: string,
+    offset: number,
+    source: Readable,
+    signal: AbortSignal,
+  ): Promise<{ bytesWritten: number; sha256: string }> {
+    const path = this.temporaryPath(id);
+    let handle;
+    try {
+      handle = await open(path, 'r+');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || offset !== 0)
+        throw error;
+      handle = await open(path, 'wx+', 0o600);
+    }
+    const hash = createHash('sha256');
+    let written = 0;
+    try {
+      const stats = await handle.stat();
+      if (!stats.isFile() || stats.size < offset)
+        throw new Error('Temporary upload offset is missing');
+      await handle.truncate(offset);
+      for await (const chunk of source) {
+        if (signal.aborted) throw signal.reason ?? new Error('Upload aborted');
+        const bytes = Buffer.from(chunk);
+        if (written + bytes.length > 4_194_304)
+          throw new Error('Upload part exceeds 4 MiB');
+        hash.update(bytes);
+        let cursor = 0;
+        while (cursor < bytes.length) {
+          const result = await handle.write(
+            bytes,
+            cursor,
+            bytes.length - cursor,
+            offset + written + cursor,
+          );
+          if (result.bytesWritten === 0)
+            throw new Error('Temporary upload write stalled');
+          cursor += result.bytesWritten;
+        }
+        written += bytes.length;
+      }
+      if (signal.aborted) throw signal.reason ?? new Error('Upload aborted');
+      await handle.sync();
+      return { bytesWritten: written, sha256: hash.digest('hex') };
+    } finally {
+      await handle.close();
+    }
   }
 
   objectPath(id: string): string {

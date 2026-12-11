@@ -1,15 +1,25 @@
 import {
   BadRequestException,
+  ConflictException,
   GoneException,
+  HttpException,
+  Inject,
   Injectable,
   NotFoundException,
   PayloadTooLargeException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
+import type { Request } from 'express';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
 import { FoldersService } from '../folders/folders.service.js';
 import { supportsMimeType } from './file-signatures.js';
 import type { CreateUploadSessionDto } from './dto/create-upload-session.dto.js';
+import {
+  STORAGE_ADAPTER,
+  type StorageAdapter,
+} from '../../infrastructure/storage/storage-adapter.js';
+import { UploadCapacityService } from './upload-capacity.service.js';
 import {
   ResumableUploadRepository,
   type UploadActor,
@@ -19,10 +29,14 @@ export const UPLOAD_PART_SIZE = 4_194_304;
 
 @Injectable()
 export class ResumableUploadService {
+  private readonly activeSessions = new Set<string>();
+
   constructor(
     private readonly repository: ResumableUploadRepository,
     private readonly config: ConfigService<ValidatedEnvironment, true>,
     private readonly folders: FoldersService,
+    private readonly capacity: UploadCapacityService,
+    @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
   ) {}
 
   async create(
@@ -83,6 +97,140 @@ export class ResumableUploadService {
       });
     }
     return this.view(session);
+  }
+
+  async putPart(
+    projectId: string,
+    id: string,
+    number: number,
+    actor: UploadActor,
+    request: Request,
+  ): Promise<number> {
+    await this.get(projectId, id, actor);
+    if (!Number.isInteger(number) || number < 0 || number >= 128)
+      throw new BadRequestException('Invalid part number');
+    if (this.activeSessions.has(id))
+      throw new ConflictException('Another part is active');
+    const session = await this.repository.find(projectId, id);
+    if (!session || session.status !== 'UPLOADING')
+      throw new ConflictException('Upload session is not accepting parts');
+    const offset = Number(session.offsetBytes);
+    const expectedNumber = Math.floor(offset / UPLOAD_PART_SIZE);
+    const expectedLength =
+      number === expectedNumber
+        ? Math.min(UPLOAD_PART_SIZE, Number(session.sizeBytes) - offset)
+        : session.parts.find((part) => part.number === number)?.sizeBytes;
+    if (
+      number > expectedNumber ||
+      expectedLength === undefined ||
+      expectedLength <= 0
+    ) {
+      await this.drainRejectedPart(request);
+      throw new ConflictException('Part is out of order');
+    }
+    if (request.headers['content-type'] !== 'application/octet-stream')
+      throw new BadRequestException('Expected application/octet-stream');
+    const length = request.headers['content-length'];
+    if (
+      typeof length !== 'string' ||
+      !/^\d+$/.test(length) ||
+      Number(length) !== expectedLength ||
+      request.headers['transfer-encoding']
+    ) {
+      throw new BadRequestException('Exact Content-Length required');
+    }
+    const digest = request.headers['x-content-sha256'];
+    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+      await this.drainRejectedPart(request);
+      throw new BadRequestException('Invalid X-Content-SHA256');
+    }
+    const release = this.capacity.acquire();
+    this.activeSessions.add(id);
+    const abort = new AbortController();
+    const onAbort = () => abort.abort();
+    request.once('aborted', onAbort);
+    const timer = setTimeout(
+      () => abort.abort(),
+      this.config.getOrThrow('uploadTimeoutMs'),
+    );
+    timer.unref();
+    try {
+      if (number < expectedNumber) {
+        const hash = createHash('sha256');
+        let size = 0;
+        for await (const chunk of request) {
+          if (abort.signal.aborted)
+            throw new ConflictException('Upload interrupted');
+          const bytes = Buffer.from(chunk);
+          size += bytes.length;
+          if (size > expectedLength)
+            throw new BadRequestException('Part length mismatch');
+          hash.update(bytes);
+        }
+        const recorded = session.parts.find((part) => part.number === number);
+        if (
+          size !== expectedLength ||
+          hash.digest('hex') !== digest ||
+          recorded?.sha256 !== digest
+        )
+          throw new ConflictException('Part checksum differs');
+        return offset;
+      }
+      if (
+        (await this.storage.freeBytes()) <
+        BigInt(this.config.getOrThrow('minDiskFreeBytes') + expectedLength)
+      ) {
+        throw new HttpException('Insufficient disk space', 507);
+      }
+      const file = await this.repository.findFile(session.fileId);
+      if (!file) throw new ConflictException('Upload reservation is missing');
+      const result = await this.storage.writeTemporaryPart(
+        file.storageKey,
+        offset,
+        request,
+        abort.signal,
+      );
+      if (result.bytesWritten !== expectedLength || result.sha256 !== digest)
+        throw new BadRequestException('Part length or checksum mismatch');
+      if (
+        !(await this.repository.acknowledgePart(
+          id,
+          number,
+          offset,
+          result.bytesWritten,
+          result.sha256,
+        ))
+      ) {
+        throw new ConflictException('Upload offset changed');
+      }
+      return offset + result.bytesWritten;
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'ENOSPC'
+      ) {
+        throw new HttpException('Insufficient disk space', 507);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      request.off('aborted', onAbort);
+      this.activeSessions.delete(id);
+      release();
+    }
+  }
+
+  private async drainRejectedPart(request: Request): Promise<void> {
+    let received = 0;
+    for await (const chunk of request) {
+      received += Buffer.byteLength(chunk);
+      if (received > UPLOAD_PART_SIZE) {
+        request.destroy();
+        break;
+      }
+    }
   }
 
   private view(

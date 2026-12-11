@@ -2,10 +2,14 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
+  ParseIntPipe,
   Post,
+  Put,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
@@ -17,6 +21,7 @@ import {
 } from './file-upload.guard.js';
 import { CreateUploadSessionDto } from './dto/create-upload-session.dto.js';
 import { ResumableUploadService } from './resumable-upload.service.js';
+import type { Response } from 'express';
 
 @Controller('projects/:projectId/upload-sessions')
 export class ResumableUploadController {
@@ -53,5 +58,33 @@ export class ResumableUploadController {
     @Req() request: UploadAuditRequest,
   ) {
     return this.uploads.get(projectId, sessionId, request.auditActor!);
+  }
+
+  @Put(':sessionId/parts/:number')
+  @Public()
+  @HttpCode(204)
+  @ApiSecurity('ProjectApiKey')
+  @ApiExtension('x-required-scope', 'files:write')
+  @ApiResponse({
+    status: 204,
+    description: 'Part durably acknowledged; Upload-Offset is the next byte.',
+  })
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  @UseGuards(ThrottlerGuard, FileUploadGuard)
+  async putPart(
+    @Param('projectId', new ParseUUIDPipe()) projectId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
+    @Param('number', ParseIntPipe) number: number,
+    @Req() request: UploadAuditRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const offset = await this.uploads.putPart(
+      projectId,
+      sessionId,
+      number,
+      request.auditActor!,
+      request,
+    );
+    response.setHeader('Upload-Offset', String(offset));
   }
 }

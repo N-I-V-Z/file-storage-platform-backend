@@ -4,7 +4,6 @@ import type { Readable } from 'node:stream';
 import {
   BadRequestException,
   HttpException,
-  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -30,6 +29,7 @@ import { FileInspector } from './file-inspector.js';
 import { matchesSignature, supportsMimeType } from './file-signatures.js';
 import type { UploadAuditRequest } from './file-upload.guard.js';
 import { ThumbnailService } from './thumbnail.service.js';
+import { UploadCapacityService } from './upload-capacity.service.js';
 import {
   MALWARE_SCANNER,
   type MalwareScanner,
@@ -42,10 +42,8 @@ interface PendingUpload {
 
 @Injectable()
 export class FilesService {
-  private activeUploads = 0;
-
   getActiveUploads(): number {
-    return this.activeUploads;
+    return this.capacity.activeUploads;
   }
 
   constructor(
@@ -55,18 +53,13 @@ export class FilesService {
     private readonly folders: FoldersService,
     @Inject(MALWARE_SCANNER) private readonly scanner: MalwareScanner,
     private readonly thumbnails: ThumbnailService,
+    private readonly capacity: UploadCapacityService,
   ) {}
 
   async upload(request: Request, projectId: string) {
     const maxBytes = this.config.getOrThrow('maxUploadBytes');
     const minimumFree = this.config.getOrThrow('minDiskFreeBytes');
-    if (this.activeUploads >= this.config.getOrThrow('maxConcurrentUploads')) {
-      throw new HttpException(
-        'Upload capacity reached',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-    this.activeUploads++;
+    const releaseCapacity = this.capacity.acquire();
     let expectedSha256: string | undefined;
     let folderId: string | null = null;
     try {
@@ -119,12 +112,13 @@ export class FilesService {
         throw new PayloadTooLargeException('Upload exceeds file size limit');
       }
       const requiredFree =
-        BigInt(minimumFree) + BigInt(maxBytes) * BigInt(this.activeUploads);
+        BigInt(minimumFree) +
+        BigInt(maxBytes) * BigInt(this.capacity.activeUploads);
       if ((await this.storage.freeBytes()) < requiredFree) {
         throw new HttpException('Insufficient disk space', 507);
       }
     } catch (error) {
-      this.activeUploads--;
+      releaseCapacity();
       throw error;
     }
     const abort = new AbortController();
@@ -264,7 +258,7 @@ export class FilesService {
     } finally {
       clearTimeout(timer);
       request.off('aborted', onAborted);
-      this.activeUploads--;
+      releaseCapacity();
     }
   }
 

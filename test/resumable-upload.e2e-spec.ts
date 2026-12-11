@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { FilesystemStorage } from '../src/infrastructure/storage/filesystem-stor
 import { STORAGE_ADAPTER } from '../src/infrastructure/storage/storage-adapter.js';
 import type { StorageAdapter } from '../src/infrastructure/storage/storage-adapter.js';
 import { vi } from 'vitest';
+import { UploadCapacityService } from '../src/modules/files/upload-capacity.service.js';
 
 describe('resumable upload sessions (e2e)', () => {
   let app: INestApplication;
@@ -172,6 +173,174 @@ describe('resumable upload sessions (e2e)', () => {
       where: { id: projectId },
     });
     expect(after.reservedBytes).toBe(before.reservedBytes);
+  });
+
+  it('acknowledges ordered 4 MiB and final parts, and rejects changed replay', async () => {
+    const project = await request(app.getHttpServer())
+      .post('/api/v1/projects')
+      .set('Authorization', auth)
+      .send({ name: 'Part stream' })
+      .expect(201);
+    const partProjectId = project.body.data.id as string;
+    const base = `/api/v1/projects/${partProjectId}/upload-sessions`;
+    const created = await request(app.getHttpServer())
+      .post(base)
+      .set('Authorization', auth)
+      .send({
+        originalName: 'parts.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 4_194_307,
+      })
+      .expect(201);
+    const sessionId = created.body.data.id as string;
+    const bytes = Buffer.alloc(4_194_304, 7);
+    bytes.write('%PDF-', 0);
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const path = `${base}/${sessionId}/parts/0`;
+    await request(app.getHttpServer())
+      .put(`${base}/${sessionId}/parts/1`)
+      .set('Authorization', auth)
+      .set('Content-Type', 'application/octet-stream')
+      .set('X-Content-SHA256', digest)
+      .send(bytes)
+      .expect(409);
+    await request(app.getHttpServer())
+      .put(path)
+      .set('Authorization', auth)
+      .set('Content-Type', 'application/octet-stream')
+      .set('X-Content-SHA256', digest.toUpperCase())
+      .send(bytes)
+      .expect(400);
+    await request(app.getHttpServer())
+      .put(path)
+      .set('Authorization', auth)
+      .set('Origin', 'http://localhost:3000')
+      .set('Content-Type', 'application/octet-stream')
+      .set('X-Content-SHA256', digest)
+      .send(bytes)
+      .expect(204)
+      .expect('Upload-Offset', '4194304')
+      .expect('Access-Control-Expose-Headers', /Upload-Offset/);
+    await request(app.getHttpServer())
+      .put(path)
+      .set('Authorization', auth)
+      .set('Content-Type', 'application/octet-stream')
+      .set('X-Content-SHA256', digest)
+      .send(bytes)
+      .expect(204)
+      .expect('Upload-Offset', '4194304');
+    const changed = Buffer.from(bytes);
+    changed[100] = 1;
+    await request(app.getHttpServer())
+      .put(path)
+      .set('Authorization', auth)
+      .set('Content-Type', 'application/octet-stream')
+      .set(
+        'X-Content-SHA256',
+        createHash('sha256').update(changed).digest('hex'),
+      )
+      .send(changed)
+      .expect(409);
+    const final = Buffer.from('end');
+    await request(app.getHttpServer())
+      .put(`${base}/${sessionId}/parts/1`)
+      .set('Authorization', auth)
+      .set('Content-Type', 'application/octet-stream')
+      .set('X-Content-SHA256', createHash('sha256').update(final).digest('hex'))
+      .send(final)
+      .expect(204)
+      .expect('Upload-Offset', '4194307');
+    const status = await request(app.getHttpServer())
+      .get(`${base}/${sessionId}`)
+      .set('Authorization', auth)
+      .expect(200);
+    expect(status.body.data).toMatchObject({
+      offsetBytes: 4_194_307,
+      parts: [
+        { number: 0, sizeBytes: 4_194_304, sha256: digest },
+        { number: 1, sizeBytes: 3 },
+      ],
+    });
+  });
+
+  it('accepts 21 ordered parts within the one-minute part throttle', async () => {
+    const project = await request(app.getHttpServer())
+      .post('/api/v1/projects')
+      .set('Authorization', auth)
+      .send({ name: 'Part throttle' })
+      .expect(201);
+    const partProjectId = project.body.data.id as string;
+    const base = `/api/v1/projects/${partProjectId}/upload-sessions`;
+    const created = await request(app.getHttpServer())
+      .post(base)
+      .set('Authorization', auth)
+      .send({
+        originalName: 'large.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 21 * 4_194_304,
+      })
+      .expect(201);
+    const bytes = Buffer.alloc(4_194_304, 3);
+    bytes.write('%PDF-', 0);
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    for (let number = 0; number < 21; number++) {
+      await request(app.getHttpServer())
+        .put(`${base}/${created.body.data.id as string}/parts/${number}`)
+        .set('Authorization', auth)
+        .set('Content-Type', 'application/octet-stream')
+        .set('X-Content-SHA256', digest)
+        .send(bytes)
+        .expect(204)
+        .expect('Upload-Offset', String((number + 1) * 4_194_304));
+    }
+  });
+
+  it('shares the active-stream budget with one-shot uploads', async () => {
+    const capacity = app.get(UploadCapacityService);
+    const config = app.get(ConfigService);
+    const releases = Array.from(
+      { length: config.getOrThrow<number>('maxConcurrentUploads') },
+      () => capacity.acquire(),
+    );
+    try {
+      const project = await request(app.getHttpServer())
+        .post('/api/v1/projects')
+        .set('Authorization', auth)
+        .send({ name: 'Capacity' })
+        .expect(201);
+      const id = project.body.data.id as string;
+      const base = `/api/v1/projects/${id}/upload-sessions`;
+      const created = await request(app.getHttpServer())
+        .post(base)
+        .set('Authorization', auth)
+        .send({
+          originalName: 'x.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 3,
+        })
+        .expect(201);
+      const bytes = Buffer.from('abc');
+      await request(app.getHttpServer())
+        .put(`${base}/${created.body.data.id as string}/parts/0`)
+        .set('Authorization', auth)
+        .set('Content-Type', 'application/octet-stream')
+        .set(
+          'X-Content-SHA256',
+          createHash('sha256').update(bytes).digest('hex'),
+        )
+        .send(bytes)
+        .expect(429);
+      await request(app.getHttpServer())
+        .post(`/api/v1/projects/${id}/files`)
+        .set('Authorization', auth)
+        .attach('file', Buffer.from('%PDF-test'), {
+          filename: 'x.pdf',
+          contentType: 'application/pdf',
+        })
+        .expect(429);
+    } finally {
+      releases.forEach((release) => release());
+    }
   });
 
   it('reserves quota atomically across simultaneous session creation', async () => {
