@@ -38,6 +38,8 @@ Each non-final part is exactly 4,194,304 bytes; the final part contains 1–4,19
 
 After all parts are acknowledged, call complete. A lost completion response is resolved by GET: `processing` means poll after `Retry-After`, `ready` includes stable file metadata, `failed` includes `failureCode`. Repeating completion while processing is safe. A 410 `UPLOAD_SESSION_EXPIRED` means the upload window ended; start a new session. A canceled or failed session retains a short tombstone for a clear response. `DELETE` only cancels an unfinished UPLOADING session. Use the `files:delete` file/trash routes to remove an already READY file.
 
+For a FAILED session, report the session ID, `failureCode` and UTC time to the storage operator; the session ID correlates all asynchronous worker attempts. The `X-Request-Id` on GET identifies only that HTTP status read, not the earlier worker job. Scanner failures may report `SCAN_SIZE_LIMIT_EXCEEDED`, `SCAN_TIMEOUT` or `SCANNER_UNAVAILABLE`; storage failures may report `STORAGE_OUT_OF_SPACE`, `STORAGE_UNAVAILABLE` or `TEMPORARY_FILE_MISSING`. An unclassified worker error reports `FINALIZER_FAILED`; the operator can inspect the retained queue job by session ID. A FAILED session is not downloadable, even if a file ID was reserved during creation.
+
 ```bash
 curl -i -X POST "$FILE_STORAGE_API_BASE_URL/projects/$FILE_STORAGE_PROJECT_ID/upload-sessions" \
   -H "Authorization: ApiKey $FILE_STORAGE_API_KEY" \

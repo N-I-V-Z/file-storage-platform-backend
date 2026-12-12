@@ -13,6 +13,7 @@ import { matchesSignature } from './file-signatures.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
 import { ThumbnailService } from './thumbnail.service.js';
 import { UploadSessionLockService } from './upload-session-lock.service.js';
+import { uploadFinalizeFailureCode } from './upload-finalize-failure.js';
 
 @Injectable()
 export class UploadFinalizeProcessor {
@@ -128,10 +129,27 @@ export class UploadFinalizeProcessor {
         );
         return;
       }
-      const verdict = await this.scanner.scan(
-        file.storageKey,
-        new AbortController().signal,
-      );
+      let verdict: 'clean' | 'infected';
+      try {
+        verdict = await this.scanner.scan(
+          file.storageKey,
+          new AbortController().signal,
+        );
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          uploadFinalizeFailureCode(error) === 'SCAN_SIZE_LIMIT_EXCEEDED'
+        ) {
+          await this.fail(
+            sessionId,
+            file.id,
+            file.storageKey,
+            'SCAN_SIZE_LIMIT_EXCEEDED',
+          );
+          return;
+        }
+        throw error;
+      }
       if (verdict !== 'clean') {
         await this.fail(
           sessionId,
@@ -205,8 +223,14 @@ export class UploadFinalizeProcessor {
     storageKey: string,
     code: string,
   ): Promise<void> {
-    await this.sessions.markFailed(sessionId, code);
-    await this.quotas.markAbandoned(fileId);
+    const current = await this.sessions.findFileMetadata(fileId);
+    if (current?.status === 'READY') {
+      await this.sessions.markReady(sessionId);
+      return;
+    }
+    const changed = await this.sessions.markFailed(sessionId, code);
+    if (changed.count !== 1) return;
+    if (!(await this.quotas.markAbandoned(fileId))) return;
     try {
       await this.storage.remove(storageKey);
       await this.quotas.releaseAbandoned(fileId);

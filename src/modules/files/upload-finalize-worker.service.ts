@@ -10,6 +10,7 @@ import { createClient } from 'redis';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
 import { UploadFinalizeProcessor } from './upload-finalize-processor.service.js';
+import { uploadFinalizeFailureCode } from './upload-finalize-failure.js';
 import { UploadSessionLockService } from './upload-session-lock.service.js';
 import {
   UPLOAD_FINALIZE_HEARTBEAT,
@@ -50,16 +51,18 @@ export class UploadFinalizeWorkerService
     );
     this.worker.on('error', (error) => this.logger.error(error.message));
     this.worker.on('failed', (job, error) => {
+      const failureCode = uploadFinalizeFailureCode(error);
       this.logger.warn(
         JSON.stringify({
           event: 'upload_finalize_retry',
           sessionId: job?.data.sessionId,
           attemptsMade: job?.attemptsMade,
           outcome: error.name,
+          failureCode,
         }),
       );
       if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
-        void this.markExhausted(job.data.sessionId);
+        void this.markExhausted(job.data.sessionId, failureCode);
       }
     });
     await this.worker.waitUntilReady();
@@ -88,20 +91,30 @@ export class UploadFinalizeWorkerService
     }
   }
 
-  private async markExhausted(sessionId: string): Promise<void> {
+  private async markExhausted(
+    sessionId: string,
+    failureCode: string,
+  ): Promise<void> {
     try {
       await this.sessionLocks.tryRun(sessionId, async () => {
         const session = await this.sessions.findSession(sessionId);
         if (!session || !['PROCESSING', 'VERIFIED'].includes(session.status))
           return;
         const file = await this.sessions.findFileMetadata(session.fileId);
-        if (file)
-          await this.processor.fail(
-            sessionId,
-            file.id,
-            file.storageKey,
-            'FINALIZER_FAILED',
-          );
+        if (!file) {
+          await this.sessions.markFailed(sessionId, 'FILE_MISSING');
+          return;
+        }
+        if (file.status === 'READY') {
+          await this.sessions.markReady(sessionId);
+          return;
+        }
+        await this.processor.fail(
+          sessionId,
+          file.id,
+          file.storageKey,
+          failureCode,
+        );
       });
     } catch {
       this.logger.error(
