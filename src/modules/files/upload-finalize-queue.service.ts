@@ -1,6 +1,6 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Queue } from 'bullmq';
+import { Queue, createNodeRedisClient } from 'bullmq';
 import { createClient } from 'redis';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
 
@@ -18,7 +18,9 @@ export class UploadFinalizeQueueService implements OnModuleDestroy {
       socket: { connectTimeout: 2000 },
     });
     this.client.on('error', () => undefined);
-    this.queue = new Queue(UPLOAD_FINALIZE_QUEUE, { connection: this.client });
+    this.queue = new Queue(UPLOAD_FINALIZE_QUEUE, {
+      connection: createNodeRedisClient(this.client),
+    });
     this.queue.on('error', () => undefined);
   }
 

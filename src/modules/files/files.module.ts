@@ -71,6 +71,7 @@ import { UploadSessionLockService } from './upload-session-lock.service.js';
     UploadFinalizeProcessor,
     ResumableUploadRepository,
     UploadFinalizeQueueService,
+    UploadSessionLockService,
   ],
 })
 export class FilesModule {}

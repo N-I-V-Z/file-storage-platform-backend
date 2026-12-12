@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Worker } from 'bullmq';
+import { Worker, createNodeRedisClient } from 'bullmq';
 import { createClient } from 'redis';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
@@ -44,7 +44,7 @@ export class UploadFinalizeWorkerService
       UPLOAD_FINALIZE_QUEUE,
       async (job) => this.processor.process(job.data.sessionId),
       {
-        connection: this.client,
+        connection: createNodeRedisClient(this.client),
         concurrency: 1,
       },
     );
