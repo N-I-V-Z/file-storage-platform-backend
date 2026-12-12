@@ -10,6 +10,7 @@ import { createClient } from 'redis';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
 import { UploadFinalizeProcessor } from './upload-finalize-processor.service.js';
+import { UploadSessionLockService } from './upload-session-lock.service.js';
 import {
   UPLOAD_FINALIZE_HEARTBEAT,
   UPLOAD_FINALIZE_QUEUE,
@@ -31,6 +32,7 @@ export class UploadFinalizeWorkerService
     private readonly processor: UploadFinalizeProcessor,
     private readonly sessions: ResumableUploadRepository,
     private readonly jobs: UploadFinalizeQueueService,
+    private readonly sessionLocks: UploadSessionLockService,
   ) {
     this.client = createClient({ url: config.getOrThrow('redisUrl') });
     this.client.on('error', (error) => this.logger.error(error.message));
@@ -88,17 +90,19 @@ export class UploadFinalizeWorkerService
 
   private async markExhausted(sessionId: string): Promise<void> {
     try {
-      const session = await this.sessions.findSession(sessionId);
-      if (!session || !['PROCESSING', 'VERIFIED'].includes(session.status))
-        return;
-      const file = await this.sessions.findFileMetadata(session.fileId);
-      if (file)
-        await this.processor.fail(
-          sessionId,
-          file.id,
-          file.storageKey,
-          'FINALIZER_FAILED',
-        );
+      await this.sessionLocks.tryRun(sessionId, async () => {
+        const session = await this.sessions.findSession(sessionId);
+        if (!session || !['PROCESSING', 'VERIFIED'].includes(session.status))
+          return;
+        const file = await this.sessions.findFileMetadata(session.fileId);
+        if (file)
+          await this.processor.fail(
+            sessionId,
+            file.id,
+            file.storageKey,
+            'FINALIZER_FAILED',
+          );
+      });
     } catch {
       this.logger.error(
         `Could not mark exhausted upload finalizer ${sessionId}`,

@@ -27,6 +27,7 @@ import { ResumableUploadService } from './resumable-upload.service.js';
 import { UploadCapacityService } from './upload-capacity.service.js';
 import { UploadFinalizeQueueService } from './upload-finalize-queue.service.js';
 import { UploadFinalizeProcessor } from './upload-finalize-processor.service.js';
+import { UploadSessionLockService } from './upload-session-lock.service.js';
 
 @Module({
   imports: [
@@ -62,6 +63,7 @@ import { UploadFinalizeProcessor } from './upload-finalize-processor.service.js'
     UploadCapacityService,
     UploadFinalizeQueueService,
     UploadFinalizeProcessor,
+    UploadSessionLockService,
   ],
   exports: [
     FilesService,

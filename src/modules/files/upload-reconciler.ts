@@ -11,7 +11,7 @@ import {
 } from '../../infrastructure/storage/storage-adapter.js';
 import { QuotasRepository } from '../quotas/quotas.repository.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
-import { ResumableUploadService } from './resumable-upload.service.js';
+import { UploadSessionLockService } from './upload-session-lock.service.js';
 
 @Injectable()
 export class UploadReconciler
@@ -24,7 +24,7 @@ export class UploadReconciler
   constructor(
     private readonly quotas: QuotasRepository,
     private readonly sessions: ResumableUploadRepository,
-    private readonly uploads: ResumableUploadService,
+    private readonly sessionLocks: UploadSessionLockService,
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
   ) {}
 
@@ -48,21 +48,22 @@ export class UploadReconciler
     try {
       const now = new Date();
       for (const session of await this.sessions.listExpired(now)) {
-        if (this.uploads.isSessionActive(session.id)) continue;
         try {
-          const file = await this.sessions.findFileMetadata(session.fileId);
-          if (file?.status === 'READY') {
-            await this.sessions.markReady(session.id);
-            continue;
-          }
-          const changed =
-            session.status === 'UPLOADING'
-              ? await this.sessions.expireUploading(session.id, now)
-              : await this.sessions.failTimedOutProcessing(session.id, now);
-          if (changed.count !== 1 || !file) continue;
-          await this.quotas.markAbandoned(file.id);
-          await this.storage.remove(file.storageKey);
-          await this.quotas.releaseAbandoned(file.id);
+          await this.sessionLocks.tryRun(session.id, async () => {
+            const file = await this.sessions.findFileMetadata(session.fileId);
+            if (file?.status === 'READY') {
+              await this.sessions.markReady(session.id);
+              return;
+            }
+            const changed =
+              session.status === 'UPLOADING'
+                ? await this.sessions.expireUploading(session.id, now)
+                : await this.sessions.failTimedOutProcessing(session.id, now);
+            if (changed.count !== 1 || !file) return;
+            await this.quotas.markAbandoned(file.id);
+            await this.storage.remove(file.storageKey);
+            await this.quotas.releaseAbandoned(file.id);
+          });
         } catch {
           this.logger.error(`Could not expire upload session ${session.id}`);
         }
@@ -70,14 +71,24 @@ export class UploadReconciler
       const stale = await this.quotas.listStale();
       for (const file of stale) {
         try {
-          if (
-            file.status === 'UPLOADING' &&
-            !(await this.quotas.markAbandoned(file.id))
-          ) {
-            continue;
-          }
-          await this.storage.remove(file.storageKey);
-          await this.quotas.releaseAbandoned(file.id);
+          const session = await this.sessions.findByFileId(file.id);
+          const cleanup = async () => {
+            if (
+              session?.status === 'UPLOADING' ||
+              session?.status === 'PROCESSING' ||
+              session?.status === 'VERIFIED'
+            )
+              return;
+            if (
+              file.status === 'UPLOADING' &&
+              !(await this.quotas.markAbandoned(file.id))
+            )
+              return;
+            await this.storage.remove(file.storageKey);
+            await this.quotas.releaseAbandoned(file.id);
+          };
+          if (session) await this.sessionLocks.tryRun(session.id, cleanup);
+          else await cleanup();
         } catch {
           this.logger.error(`Could not reconcile upload ${file.id}`);
         }

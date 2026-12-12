@@ -139,6 +139,10 @@ export class ResumableUploadRepository {
     return this.prisma.uploadSession.findUnique({ where: { id } });
   }
 
+  findByFileId(fileId: string) {
+    return this.prisma.uploadSession.findUnique({ where: { fileId } });
+  }
+
   findFileMetadata(fileId: string) {
     return this.prisma.storedFile.findUnique({ where: { id: fileId } });
   }

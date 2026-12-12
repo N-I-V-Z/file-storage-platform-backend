@@ -18,6 +18,7 @@ import { UploadFinalizeQueueService } from '../src/modules/files/upload-finalize
 import { UploadFinalizeProcessor } from '../src/modules/files/upload-finalize-processor.service.js';
 import { ResumableUploadRepository } from '../src/modules/files/resumable-upload.repository.js';
 import { UploadReconciler } from '../src/modules/files/upload-reconciler.js';
+import { UploadSessionLockService } from '../src/modules/files/upload-session-lock.service.js';
 import { MALWARE_SCANNER } from '../src/infrastructure/scanner/scanner-adapter.js';
 import { ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler';
 
@@ -632,6 +633,64 @@ describe('resumable upload sessions (e2e)', () => {
     }
   });
 
+  it('keeps a finalizing file safe when the processing deadline passes', async () => {
+    worker.available = true;
+    const storage = app.get<StorageAdapter>(STORAGE_ADAPTER);
+    const prisma = app.get(PrismaService);
+    const bytes = Buffer.from('%PDF-finalize-lock');
+    const fixture = await uploadedSession('Finalization lock race', bytes);
+    let signalStarted!: () => void;
+    let releasePromote!: () => void;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    const continuePromote = new Promise<void>((resolve) => {
+      releasePromote = resolve;
+    });
+    const promote = storage.promote.bind(storage);
+    const spy = vi.spyOn(storage, 'promote').mockImplementation(async (key) => {
+      signalStarted();
+      await continuePromote;
+      await promote(key);
+    });
+    let processing: Promise<void> | undefined;
+    try {
+      await request(app.getHttpServer())
+        .post(`${fixture.base}/${fixture.sessionId}/complete`)
+        .set('Authorization', auth)
+        .send({})
+        .expect(202);
+      processing = app.get(UploadFinalizeProcessor).process(fixture.sessionId);
+      await started;
+      await prisma.uploadSession.update({
+        where: { id: fixture.sessionId },
+        data: { processingDeadline: new Date(Date.now() - 1000) },
+      });
+      await app.get(UploadReconciler).run();
+      const during = await prisma.uploadSession.findUniqueOrThrow({
+        where: { id: fixture.sessionId },
+      });
+      expect(during.status).toBe('VERIFIED');
+      releasePromote();
+      await processing;
+      const ready = await prisma.uploadSession.findUniqueOrThrow({
+        where: { id: fixture.sessionId },
+      });
+      expect(ready.status).toBe('READY');
+      const file = await prisma.storedFile.findUniqueOrThrow({
+        where: { id: fixture.fileId },
+      });
+      expect(file.status).toBe('READY');
+      const handle = await storage.openObject(file.storageKey);
+      await handle.close();
+    } finally {
+      releasePromote();
+      await processing?.catch(() => undefined);
+      spy.mockRestore();
+      worker.available = false;
+    }
+  });
+
   it('fails an incorrect full checksum and releases its reservation', async () => {
     worker.available = true;
     try {
@@ -897,6 +956,44 @@ describe('resumable upload sessions (e2e)', () => {
       worker.available = false;
     }
   }, 30_000);
+
+  it('holds a cross-process lock while rejecting another part and expiry cleanup', async () => {
+    const prisma = app.get(PrismaService);
+    const locks = app.get(UploadSessionLockService);
+    const bytes = Buffer.from('%PDF-lock-race');
+    const fixture = await uploadedSession('Part lock race', bytes);
+    const original = await prisma.uploadSession.findUniqueOrThrow({
+      where: { id: fixture.sessionId },
+    });
+    const result = await locks.tryRun(fixture.sessionId, async () => {
+      const replay = await request(app.getHttpServer())
+        .put(`${fixture.base}/${fixture.sessionId}/parts/0`)
+        .set('Authorization', auth)
+        .set('Content-Type', 'application/octet-stream')
+        .set(
+          'X-Content-SHA256',
+          createHash('sha256').update(bytes).digest('hex'),
+        )
+        .send(bytes);
+      expect(replay.status).toBe(409);
+      await prisma.uploadSession.update({
+        where: { id: fixture.sessionId },
+        data: { expiresAt: new Date(Date.now() - 1000) },
+      });
+      await app.get(UploadReconciler).run();
+      const during = await prisma.uploadSession.findUniqueOrThrow({
+        where: { id: fixture.sessionId },
+      });
+      expect(during.status).toBe('UPLOADING');
+    });
+    expect(result.acquired).toBe(true);
+    await app.get(UploadReconciler).run();
+    const expired = await prisma.uploadSession.findUniqueOrThrow({
+      where: { id: fixture.sessionId },
+    });
+    expect(expired.status).toBe('EXPIRED');
+    expect(expired.offsetBytes).toBe(original.offsetBytes);
+  });
 
   it('reserves quota atomically across simultaneous session creation', async () => {
     const prisma = app.get(PrismaService);

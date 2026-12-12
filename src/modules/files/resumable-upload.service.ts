@@ -24,6 +24,7 @@ import {
 import { UploadCapacityService } from './upload-capacity.service.js';
 import { UploadFinalizeQueueService } from './upload-finalize-queue.service.js';
 import type { ReadyFile } from './interfaces/ready-file.js';
+import { UploadSessionLockService } from './upload-session-lock.service.js';
 import {
   ResumableUploadRepository,
   type UploadActor,
@@ -33,8 +34,6 @@ export const UPLOAD_PART_SIZE = 4_194_304;
 
 @Injectable()
 export class ResumableUploadService {
-  private readonly activeSessions = new Set<string>();
-
   constructor(
     private readonly repository: ResumableUploadRepository,
     private readonly config: ConfigService<ValidatedEnvironment, true>,
@@ -43,6 +42,7 @@ export class ResumableUploadService {
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     private readonly finalizer: UploadFinalizeQueueService,
     private readonly quotas: QuotasRepository,
+    private readonly sessionLocks: UploadSessionLockService,
   ) {}
 
   async create(
@@ -171,11 +171,19 @@ export class ResumableUploadService {
     return view;
   }
 
-  isSessionActive(id: string): boolean {
-    return this.activeSessions.has(id);
+  async cancel(
+    projectId: string,
+    id: string,
+    actor: UploadActor,
+  ): Promise<void> {
+    const locked = await this.sessionLocks.tryRun(id, () =>
+      this.cancelLocked(projectId, id, actor),
+    );
+    if (!locked.acquired)
+      throw new ConflictException('Another upload operation is active');
   }
 
-  async cancel(
+  private async cancelLocked(
     projectId: string,
     id: string,
     actor: UploadActor,
@@ -184,7 +192,7 @@ export class ResumableUploadService {
     const session = await this.repository.find(projectId, id);
     if (!session) throw new NotFoundException('Upload session not found');
     if (session.status === 'CANCELLED') return;
-    if (session.status !== 'UPLOADING' || this.activeSessions.has(id)) {
+    if (session.status !== 'UPLOADING') {
       throw new ConflictException('Upload session cannot be cancelled');
     }
     const changed = await this.repository.markCancelled(id);
@@ -208,11 +216,23 @@ export class ResumableUploadService {
     actor: UploadActor,
     request: Request,
   ): Promise<number> {
+    const locked = await this.sessionLocks.tryRun(id, () =>
+      this.putPartLocked(projectId, id, number, actor, request),
+    );
+    if (!locked.acquired) throw new ConflictException('Another part is active');
+    return locked.result;
+  }
+
+  private async putPartLocked(
+    projectId: string,
+    id: string,
+    number: number,
+    actor: UploadActor,
+    request: Request,
+  ): Promise<number> {
     await this.get(projectId, id, actor);
     if (!Number.isInteger(number) || number < 0 || number >= 128)
       throw new BadRequestException('Invalid part number');
-    if (this.activeSessions.has(id))
-      throw new ConflictException('Another part is active');
     const session = await this.repository.find(projectId, id);
     if (!session || session.status !== 'UPLOADING')
       throw new ConflictException('Upload session is not accepting parts');
@@ -247,7 +267,6 @@ export class ResumableUploadService {
       throw new BadRequestException('Invalid X-Content-SHA256');
     }
     const release = this.capacity.acquire();
-    this.activeSessions.add(id);
     const abort = new AbortController();
     const onAbort = () => abort.abort();
     request.once('aborted', onAbort);
@@ -319,7 +338,6 @@ export class ResumableUploadService {
     } finally {
       clearTimeout(timer);
       request.off('aborted', onAbort);
-      this.activeSessions.delete(id);
       release();
     }
   }

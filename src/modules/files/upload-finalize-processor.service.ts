@@ -12,6 +12,7 @@ import { QuotasRepository } from '../quotas/quotas.repository.js';
 import { matchesSignature } from './file-signatures.js';
 import { ResumableUploadRepository } from './resumable-upload.repository.js';
 import { ThumbnailService } from './thumbnail.service.js';
+import { UploadSessionLockService } from './upload-session-lock.service.js';
 
 @Injectable()
 export class UploadFinalizeProcessor {
@@ -21,11 +22,16 @@ export class UploadFinalizeProcessor {
     private readonly sessions: ResumableUploadRepository,
     private readonly quotas: QuotasRepository,
     private readonly thumbnails: ThumbnailService,
+    private readonly sessionLocks: UploadSessionLockService,
     @Inject(STORAGE_ADAPTER) private readonly storage: StorageAdapter,
     @Inject(MALWARE_SCANNER) private readonly scanner: MalwareScanner,
   ) {}
 
   async process(sessionId: string): Promise<void> {
+    await this.sessionLocks.run(sessionId, () => this.processLocked(sessionId));
+  }
+
+  private async processLocked(sessionId: string): Promise<void> {
     const startedAt = performance.now();
     const session = await this.sessions.findSession(sessionId);
     if (
