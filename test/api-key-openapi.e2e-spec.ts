@@ -40,7 +40,7 @@ describe('API key OpenAPI contract (e2e)', () => {
     await app.close();
   });
 
-  it('describes exactly the seven integration operations and their wire responses', async () => {
+  it('describes the API-key integration operations and their wire responses', async () => {
     const { body } = await request(app.getHttpServer())
       .get('/api/docs-json')
       .expect(200);
@@ -59,6 +59,36 @@ describe('API key OpenAPI contract (e2e)', () => {
         ['200'],
       ],
       ['/api/v1/projects/{projectId}/files', 'post', 'files:write', ['201']],
+      [
+        '/api/v1/projects/{projectId}/upload-sessions',
+        'post',
+        'files:write',
+        ['201'],
+      ],
+      [
+        '/api/v1/projects/{projectId}/upload-sessions/{sessionId}',
+        'get',
+        'files:write',
+        ['200'],
+      ],
+      [
+        '/api/v1/projects/{projectId}/upload-sessions/{sessionId}/parts/{number}',
+        'put',
+        'files:write',
+        ['204'],
+      ],
+      [
+        '/api/v1/projects/{projectId}/upload-sessions/{sessionId}/complete',
+        'post',
+        'files:write',
+        ['202', '200'],
+      ],
+      [
+        '/api/v1/projects/{projectId}/upload-sessions/{sessionId}',
+        'delete',
+        'files:write',
+        ['204'],
+      ],
       [
         '/api/v1/projects/{projectId}/files/{fileId}',
         'delete',
@@ -118,6 +148,17 @@ describe('API key OpenAPI contract (e2e)', () => {
     const upload = body.paths['/api/v1/projects/{projectId}/files']
       .post as Operation;
     expect(upload.requestBody?.content?.['multipart/form-data']).toBeDefined();
+    const sessions = body.paths['/api/v1/projects/{projectId}/upload-sessions'];
+    expect(
+      (sessions.post as Operation).requestBody?.content?.['application/json'],
+    ).toBeDefined();
+    const part = body.paths[
+      '/api/v1/projects/{projectId}/upload-sessions/{sessionId}/parts/{number}'
+    ].put as Operation;
+    expect(
+      part.requestBody?.content?.['application/octet-stream'],
+    ).toBeDefined();
+    expect(part.responses['204'].content).toBeUndefined();
     const download = body.paths[
       '/api/v1/projects/{projectId}/files/{fileId}/download'
     ].get as Operation;

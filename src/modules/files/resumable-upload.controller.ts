@@ -14,7 +14,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import { ApiExtension, ApiResponse, ApiSecurity } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiConsumes,
+  ApiExtension,
+  ApiHeader,
+  ApiResponse,
+  ApiSecurity,
+} from '@nestjs/swagger';
 import { Public } from '../auth/public.decorator.js';
 import {
   FileUploadGuard,
@@ -26,6 +33,14 @@ import { CompleteUploadSessionDto } from './dto/complete-upload-session.dto.js';
 import type { Response } from 'express';
 
 @Controller('projects/:projectId/upload-sessions')
+@ApiResponse({
+  status: 401,
+  description: 'Missing or invalid API key or access token.',
+})
+@ApiResponse({
+  status: 403,
+  description: 'Project or files:write scope denied.',
+})
 export class ResumableUploadController {
   constructor(private readonly uploads: ResumableUploadService) {}
 
@@ -34,6 +49,11 @@ export class ResumableUploadController {
   @ApiSecurity('ProjectApiKey')
   @ApiExtension('x-required-scope', 'files:write')
   @ApiResponse({ status: 201, description: 'Reserved upload session' })
+  @ApiBody({
+    type: CreateUploadSessionDto,
+    description:
+      'File identity, total byte length, and optional existing folder name.',
+  })
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileUploadGuard)
   create(
@@ -70,6 +90,28 @@ export class ResumableUploadController {
   @ApiResponse({
     status: 204,
     description: 'Part durably acknowledged; Upload-Offset is the next byte.',
+    headers: {
+      'Upload-Offset': {
+        description: 'Next byte offset',
+        schema: { type: 'integer', minimum: 0 },
+      },
+    },
+  })
+  @ApiConsumes('application/octet-stream')
+  @ApiBody({
+    required: true,
+    schema: { type: 'string', format: 'binary' },
+    description: 'Exactly the next 4 MiB part, or the shorter final part.',
+  })
+  @ApiHeader({
+    name: 'X-Content-SHA256',
+    required: true,
+    description: 'SHA-256 digest of this part as 64 lowercase hex characters.',
+  })
+  @ApiHeader({
+    name: 'Content-Length',
+    required: true,
+    description: 'Exact part length in bytes.',
   })
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileUploadGuard)
@@ -98,8 +140,19 @@ export class ResumableUploadController {
   @ApiResponse({
     status: 202,
     description: 'Completion accepted; poll the session after Retry-After.',
+    headers: {
+      'Retry-After': {
+        description: 'Seconds before polling session state',
+        schema: { type: 'integer' },
+      },
+    },
   })
   @ApiResponse({ status: 200, description: 'Already ready file metadata.' })
+  @ApiBody({
+    type: CompleteUploadSessionDto,
+    description:
+      'Optional whole-file SHA-256 digest. An empty JSON object is valid.',
+  })
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @UseGuards(ThrottlerGuard, FileUploadGuard)
   async complete(
