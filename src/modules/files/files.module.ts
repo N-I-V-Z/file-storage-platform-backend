@@ -21,6 +21,13 @@ import { FileTrashService } from './file-trash.service.js';
 import { FileTrashReconciler } from './file-trash-reconciler.js';
 import { ScannerModule } from '../../infrastructure/scanner/scanner.module.js';
 import { ThumbnailModule } from './thumbnail.module.js';
+import { ResumableUploadController } from './resumable-upload.controller.js';
+import { ResumableUploadRepository } from './resumable-upload.repository.js';
+import { ResumableUploadService } from './resumable-upload.service.js';
+import { UploadCapacityService } from './upload-capacity.service.js';
+import { UploadFinalizeQueueService } from './upload-finalize-queue.service.js';
+import { UploadFinalizeProcessor } from './upload-finalize-processor.service.js';
+import { UploadSessionLockService } from './upload-session-lock.service.js';
 
 @Module({
   imports: [
@@ -35,7 +42,11 @@ import { ThumbnailModule } from './thumbnail.module.js';
     ThumbnailModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 20 }]),
   ],
-  controllers: [FilesController, FileTrashController],
+  controllers: [
+    FilesController,
+    FileTrashController,
+    ResumableUploadController,
+  ],
   providers: [
     FilesService,
     FileListService,
@@ -47,7 +58,19 @@ import { ThumbnailModule } from './thumbnail.module.js';
     FileTrashService,
     FileTrashReconciler,
     UploadReconciler,
+    ResumableUploadRepository,
+    ResumableUploadService,
+    UploadCapacityService,
+    UploadFinalizeQueueService,
+    UploadFinalizeProcessor,
+    UploadSessionLockService,
   ],
-  exports: [FilesService, FileDownloadService],
+  exports: [
+    FilesService,
+    FileDownloadService,
+    UploadFinalizeProcessor,
+    ResumableUploadRepository,
+    UploadFinalizeQueueService,
+  ],
 })
 export class FilesModule {}

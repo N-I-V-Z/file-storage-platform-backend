@@ -9,7 +9,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { FilesystemStorage } from './filesystem-storage.js';
@@ -51,12 +51,16 @@ describe('FilesystemStorage', () => {
     expect(() => storage.objectPath('../escape')).toThrow();
   });
 
-  it('rejects a symlinked storage directory', async () => {
-    const target = join(root, 'outside');
-    await mkdir(target);
-    await symlink(target, join(root, 'temporary'), 'junction');
-    await expect(new FilesystemStorage(root).init()).rejects.toThrow();
-  });
+  // Junction creation can hang inside the restricted Windows test sandbox; Linux CI exercises this check.
+  it.skipIf(process.platform === 'win32')(
+    'rejects a symlinked storage directory',
+    async () => {
+      const target = join(root, 'outside');
+      await mkdir(target);
+      await symlink(target, join(root, 'temporary'), 'junction');
+      await expect(new FilesystemStorage(root).init()).rejects.toThrow();
+    },
+  );
 
   it('reports temporary file count and bytes without reading file contents', async () => {
     const storage = new FilesystemStorage(root);
@@ -72,5 +76,40 @@ describe('FilesystemStorage', () => {
       files: 1,
       truncated: true,
     });
+  });
+
+  it('truncates an unacknowledged tail before retry and flushes ordered parts', async () => {
+    const storage = new FilesystemStorage(root);
+    await storage.init();
+    const id = randomUUID();
+    const broken = Readable.from(
+      (async function* () {
+        yield Buffer.from('partial');
+        throw new Error('socket closed');
+      })(),
+    );
+    await expect(
+      storage.writeTemporaryPart(id, 0, broken, new AbortController().signal),
+    ).rejects.toThrow('socket closed');
+    const first = await storage.writeTemporaryPart(
+      id,
+      0,
+      Readable.from([Buffer.from('good')]),
+      new AbortController().signal,
+    );
+    expect(first).toEqual({
+      bytesWritten: 4,
+      sha256: createHash('sha256').update('good').digest('hex'),
+    });
+    await storage.writeTemporaryPart(
+      id,
+      4,
+      Readable.from([Buffer.from('end')]),
+      new AbortController().signal,
+    );
+    const chunks: Buffer[] = [];
+    for await (const chunk of storage.openTemporary(id))
+      chunks.push(Buffer.from(chunk));
+    expect(Buffer.concat(chunks).toString()).toBe('goodend');
   });
 });

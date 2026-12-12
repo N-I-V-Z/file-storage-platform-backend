@@ -76,6 +76,7 @@ export function configureHttp(
       'Accept-Ranges',
       'ETag',
       'X-Request-Id',
+      'Upload-Offset',
     ],
   });
   app.setGlobalPrefix('api', {
