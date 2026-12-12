@@ -29,7 +29,7 @@ describe('resumable upload sessions (e2e)', () => {
   let projectId: string;
   const email = `session-${randomUUID()}@example.com`;
   const worker = { available: false };
-  let scannerMode: 'clean' | 'infected' | 'offline' = 'clean';
+  let scannerMode: 'clean' | 'infected' | 'offline' | 'limit' = 'clean';
   const throttleStorage = new ThrottlerStorageService();
 
   beforeAll(async () => {
@@ -64,6 +64,8 @@ describe('resumable upload sessions (e2e)', () => {
       .useValue({
         scan: async () => {
           if (scannerMode === 'offline') throw new Error('scanner offline');
+          if (scannerMode === 'limit')
+            throw new Error('Malware scan input exceeds configured size');
           return scannerMode;
         },
       })
@@ -628,7 +630,54 @@ describe('resumable upload sessions (e2e)', () => {
           },
         }),
       ).toBe(1);
+      const file = await prisma.storedFile.findUniqueOrThrow({
+        where: { id: created.body.data.fileId as string },
+      });
+      await app
+        .get(UploadFinalizeProcessor)
+        .fail(id, file.id, file.storageKey, 'FINALIZER_FAILED');
+      expect(
+        (await prisma.storedFile.findUniqueOrThrow({ where: { id: file.id } }))
+          .status,
+      ).toBe('READY');
+      const object = await app
+        .get<StorageAdapter>(STORAGE_ADAPTER)
+        .openObject(file.storageKey);
+      await object.close();
     } finally {
+      worker.available = false;
+    }
+  });
+
+  it('reports scanner size configuration failure without five opaque retries', async () => {
+    worker.available = true;
+    scannerMode = 'limit';
+    try {
+      const fixture = await uploadedSession(
+        'Scanner size limit',
+        Buffer.from('%PDF-size-limit'),
+      );
+      await request(app.getHttpServer())
+        .post(`${fixture.base}/${fixture.sessionId}/complete`)
+        .set('Authorization', auth)
+        .send({})
+        .expect(202);
+      await app.get(UploadFinalizeProcessor).process(fixture.sessionId);
+      const status = await request(app.getHttpServer())
+        .get(`${fixture.base}/${fixture.sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(status.body.data).toMatchObject({
+        state: 'failed',
+        failureCode: 'SCAN_SIZE_LIMIT_EXCEEDED',
+      });
+      expect(
+        await app.get(PrismaService).storedFile.findUnique({
+          where: { id: fixture.fileId },
+        }),
+      ).toBeNull();
+    } finally {
+      scannerMode = 'clean';
       worker.available = false;
     }
   });
