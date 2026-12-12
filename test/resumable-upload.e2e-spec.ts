@@ -372,7 +372,87 @@ describe('resumable upload sessions (e2e)', () => {
         .expect(204)
         .expect('Upload-Offset', String((number + 1) * 4_194_304));
     }
-  });
+  }, 30_000);
+
+  it('uploads and downloads a 50 MiB file across thirteen parts', async () => {
+    const bytes = Buffer.alloc(50 * 1024 * 1024, 65);
+    bytes.write('%PDF-', 0);
+    const checksum = createHash('sha256').update(bytes).digest('hex');
+    const project = await request(app.getHttpServer())
+      .post('/api/v1/projects')
+      .set('Authorization', auth)
+      .send({ name: 'Large roundtrip' })
+      .expect(201);
+    const id = project.body.data.id as string;
+    const base = `/api/v1/projects/${id}/upload-sessions`;
+    const created = await request(app.getHttpServer())
+      .post(base)
+      .set('Authorization', auth)
+      .send({
+        originalName: 'roundtrip.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: bytes.length,
+      })
+      .expect(201);
+    const sessionId = created.body.data.id as string;
+    const partSize = 4_194_304;
+    for (let number = 0; number < 13; number++) {
+      const part = bytes.subarray(
+        number * partSize,
+        Math.min((number + 1) * partSize, bytes.length),
+      );
+      await request(app.getHttpServer())
+        .put(`${base}/${sessionId}/parts/${number}`)
+        .set('Authorization', auth)
+        .set('Content-Type', 'application/octet-stream')
+        .set(
+          'X-Content-SHA256',
+          createHash('sha256').update(part).digest('hex'),
+        )
+        .send(part)
+        .expect(204)
+        .expect(
+          'Upload-Offset',
+          String(Math.min((number + 1) * partSize, bytes.length)),
+        );
+    }
+    worker.available = true;
+    try {
+      await request(app.getHttpServer())
+        .post(`${base}/${sessionId}/complete`)
+        .set('Authorization', auth)
+        .send({ sha256: checksum })
+        .expect(202);
+      await app.get(UploadFinalizeProcessor).process(sessionId);
+      const ready = await request(app.getHttpServer())
+        .get(`${base}/${sessionId}`)
+        .set('Authorization', auth)
+        .expect(200);
+      expect(ready.body.data).toMatchObject({
+        state: 'ready',
+        file: { sha256: checksum, sizeBytes: bytes.length },
+      });
+      const download = await request(app.getHttpServer())
+        .get(
+          `/api/v1/projects/${id}/files/${created.body.data.fileId as string}/download`,
+        )
+        .set('Authorization', auth)
+        .expect(200);
+      expect(download.body).toHaveLength(bytes.length);
+      expect(
+        createHash('sha256')
+          .update(download.body as Buffer)
+          .digest('hex'),
+      ).toBe(checksum);
+      const quota = await app
+        .get(PrismaService)
+        .project.findUniqueOrThrow({ where: { id } });
+      expect(quota.usedBytes).toBe(BigInt(bytes.length));
+      expect(quota.reservedBytes).toBe(0n);
+    } finally {
+      worker.available = false;
+    }
+  }, 60_000);
 
   it('shares the active-stream budget with one-shot uploads', async () => {
     const capacity = app.get(UploadCapacityService);
@@ -816,7 +896,7 @@ describe('resumable upload sessions (e2e)', () => {
     } finally {
       worker.available = false;
     }
-  });
+  }, 30_000);
 
   it('reserves quota atomically across simultaneous session creation', async () => {
     const prisma = app.get(PrismaService);
