@@ -12,6 +12,8 @@ pnpm db:migrate:deploy
 pnpm start:dev
 ```
 
+For resumable upload completion, run `pnpm build` once and start `pnpm start:upload-worker` in another terminal. Rebuild and restart that worker after changing its source. The API returns 503 for session completion while the worker heartbeat is absent.
+
 `GET /health` checks process liveness. `GET /ready` checks PostgreSQL, Redis, storage free space and ClamAV. The API uses port 4000 by default. Swagger is at `/api/docs` during local development.
 
 ## Verification

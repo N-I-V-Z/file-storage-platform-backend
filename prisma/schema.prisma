@@ -64,6 +64,7 @@ model Project {
   apiKeys       ApiKey[]
   files         StoredFile[]
   folders       Folder[]
+  uploadSessions UploadSession[]
 
   @@index([ownerId])
   @@map("projects")
@@ -115,6 +116,50 @@ model StoredFile {
   @@index([status, purgeAfter])
   @@index([thumbnailStatus, thumbnailUpdatedAt])
   @@map("stored_files")
+}
+
+enum UploadSessionStatus {
+  UPLOADING
+  PROCESSING
+  VERIFIED
+  READY
+  FAILED
+  CANCELLED
+  EXPIRED
+}
+
+model UploadSession {
+  id                 String              @id @default(uuid()) @db.Uuid
+  projectId          String              @map("project_id") @db.Uuid
+  fileId             String              @unique @map("file_id") @db.Uuid
+  actorType          String              @map("actor_type") @db.VarChar(16)
+  actorId            String              @map("actor_id") @db.Uuid
+  status             UploadSessionStatus @default(UPLOADING)
+  sizeBytes          BigInt              @map("size_bytes")
+  offsetBytes        BigInt              @default(0) @map("offset_bytes")
+  fullSha256         String?             @map("full_sha256") @db.VarChar(64)
+  failureCode        String?             @map("failure_code") @db.VarChar(64)
+  expiresAt          DateTime            @map("expires_at") @db.Timestamptz(6)
+  processingDeadline DateTime?           @map("processing_deadline") @db.Timestamptz(6)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  project            Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  parts              UploadPart[]
+
+  @@index([projectId, status])
+  @@index([status, expiresAt])
+  @@map("upload_sessions")
+}
+
+model UploadPart {
+  sessionId String        @map("session_id") @db.Uuid
+  number    Int
+  sizeBytes Int           @map("size_bytes")
+  sha256    String        @db.VarChar(64)
+  session   UploadSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, number])
+  @@map("upload_parts")
 }
 
 model Folder {

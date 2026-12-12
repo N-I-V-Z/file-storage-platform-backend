@@ -10,6 +10,7 @@ export interface ValidatedEnvironment {
   redisUrl: string;
   storageRoot: string;
   maxUploadBytes: number;
+  maxResumableUploadBytes: number;
   projectQuotaBytes: number;
   minDiskFreeBytes: number;
   maxConcurrentUploads: number;
@@ -111,6 +112,13 @@ export function validateEnvironment(
     1,
     512 * 1024 * 1024,
   );
+  const maxResumableUploadBytes = integerLimit(
+    source,
+    'MAX_RESUMABLE_UPLOAD_BYTES',
+    512 * 1024 * 1024,
+    1,
+    512 * 1024 * 1024,
+  );
   const clamdHost = (source.CLAMD_HOST ?? '127.0.0.1').trim();
   if (!/^[a-zA-Z0-9.-]+$/.test(clamdHost)) {
     throw new Error('CLAMD_HOST must be a hostname or IPv4 address');
@@ -127,7 +135,7 @@ export function validateEnvironment(
     source,
     'PROJECT_QUOTA_BYTES',
     10 * 1024 * 1024 * 1024,
-    maxUploadBytes,
+    Math.max(maxUploadBytes, maxResumableUploadBytes),
     Number.MAX_SAFE_INTEGER,
   );
   const minDiskFreeBytes = integerLimit(
@@ -206,6 +214,7 @@ export function validateEnvironment(
     redisUrl: connectionUrl(source, 'REDIS_URL', ['redis:', 'rediss:']),
     storageRoot: resolve(required(source, 'STORAGE_ROOT')),
     maxUploadBytes,
+    maxResumableUploadBytes,
     projectQuotaBytes,
     minDiskFreeBytes,
     maxConcurrentUploads,

@@ -24,6 +24,7 @@ describe('validateEnvironment', () => {
       redisUrl: valid.REDIS_URL,
       storageRoot: resolve('./.local-storage'),
       maxUploadBytes: 512 * 1024 * 1024,
+      maxResumableUploadBytes: 512 * 1024 * 1024,
       projectQuotaBytes: 10 * 1024 * 1024 * 1024,
       minDiskFreeBytes: 1024 * 1024 * 1024,
       maxConcurrentUploads: 4,
