@@ -18,7 +18,8 @@ COPY src ./src
 RUN pnpm build \
   && test -f dist/main.js \
   && test -f dist/upload-finalize-worker.js \
-  && test -f dist/upload-finalize-health.js
+  && test -f dist/upload-finalize-health.js \
+  && test -f dist/thumbnail-worker-health.js
 
 FROM base AS production-deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
