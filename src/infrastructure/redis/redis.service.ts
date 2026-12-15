@@ -22,6 +22,11 @@ export class RedisService implements OnModuleDestroy {
     await this.client.ping();
   }
 
+  async get(key: string): Promise<string | null> {
+    if (!this.client.isOpen) await this.client.connect();
+    return this.client.get(key);
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (this.client.isOpen) await this.client.close();
   }

@@ -27,6 +27,19 @@ const eventFields = {
 export class AdminRepository {
   constructor(private readonly prisma: PrismaService) {}
 
+  async thumbnailCounts(cutoff: Date) {
+    const [pendingOverFiveMinutes, failed] = await Promise.all([
+      this.prisma.storedFile.count({
+        where: {
+          thumbnailStatus: 'PENDING',
+          thumbnailUpdatedAt: { lt: cutoff },
+        },
+      }),
+      this.prisma.storedFile.count({ where: { thumbnailStatus: 'FAILED' } }),
+    ]);
+    return { pendingOverFiveMinutes, failed };
+  }
+
   overview() {
     return this.prisma.$transaction(
       async (tx) => {
