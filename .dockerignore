@@ -10,7 +10,8 @@ dist
 coverage
 test
 docs
-ops
+ops/*
+!ops/migration-preflight.mjs
 *.log
 *.tsbuildinfo
 README.md

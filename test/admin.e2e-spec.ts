@@ -145,6 +145,9 @@ describe('admin reports (e2e)', () => {
       activeUploads: expect.any(Number),
       activeDownloads: expect.any(Number),
       temporaryFiles: expect.any(Number),
+      thumbnailWorker: expect.stringMatching(/^(up|down|unknown)$/),
+      thumbnailPendingOverFiveMinutes: expect.any(Number),
+      thumbnailFailed: expect.any(Number),
     });
     expect(operations.headers['cache-control']).toContain('no-store');
     expect(JSON.stringify(operations.body)).not.toContain('storageRoot');

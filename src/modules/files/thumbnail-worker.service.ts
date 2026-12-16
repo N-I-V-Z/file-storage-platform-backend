@@ -5,11 +5,12 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Worker } from 'bullmq';
+import { Worker, createNodeRedisClient } from 'bullmq';
 import { createClient } from 'redis';
 import type { ValidatedEnvironment } from '../../config/env.validation.js';
 import { THUMBNAIL_QUEUE } from './thumbnail-queue.service.js';
 import { ThumbnailService } from './thumbnail.service.js';
+import { publishThumbnailHeartbeat } from './thumbnail-worker-heartbeat.js';
 
 @Injectable()
 export class ThumbnailWorkerService
@@ -19,6 +20,7 @@ export class ThumbnailWorkerService
   private worker?: Worker<{ fileId: string }>;
   private readonly client;
   private timer?: NodeJS.Timeout;
+  private heartbeatTimer?: NodeJS.Timeout;
   private running = false;
 
   constructor(
@@ -30,11 +32,12 @@ export class ThumbnailWorkerService
   }
 
   async onApplicationBootstrap(): Promise<void> {
+    await this.client.connect();
     this.worker = new Worker(
       THUMBNAIL_QUEUE,
       async (job) => this.thumbnails.process(job.data.fileId),
       {
-        connection: this.client,
+        connection: createNodeRedisClient(this.client),
         concurrency: 1,
       },
     );
@@ -53,6 +56,10 @@ export class ThumbnailWorkerService
           );
       }
     });
+    await this.worker.waitUntilReady();
+    await this.heartbeat();
+    this.heartbeatTimer = setInterval(() => void this.heartbeat(), 15_000);
+    this.heartbeatTimer.unref();
     await this.runReconciliation();
     this.timer = setInterval(() => void this.runReconciliation(), 60_000);
     this.timer.unref();
@@ -60,8 +67,18 @@ export class ThumbnailWorkerService
 
   async onModuleDestroy(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     await this.worker?.close();
     if (this.client.isOpen) await this.client.close();
+  }
+
+  private async heartbeat(): Promise<void> {
+    if (!this.worker) return;
+    try {
+      await publishThumbnailHeartbeat(this.client, this.worker, Date.now());
+    } catch {
+      this.logger.warn('Thumbnail worker heartbeat failed');
+    }
   }
 
   private async runReconciliation(): Promise<void> {

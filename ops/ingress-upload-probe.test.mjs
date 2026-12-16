@@ -16,7 +16,7 @@ const env = {
   LOAD_PASSWORD: 'test-password',
 };
 
-test('probe requires explicit disposable project and a public HTTPS origin', () => {
+void test('probe requires explicit disposable project and a public HTTPS origin', () => {
   const args = ['https://example.com', projectId, 'sample.zip', '2'];
   assert.equal(parseOptions(args, env).concurrency, 2);
   assert.throws(() => parseOptions(args, { ...env, LOAD_ACK: '' }), /LOAD_ACK/);
@@ -30,7 +30,7 @@ test('probe requires explicit disposable project and a public HTTPS origin', () 
   );
 });
 
-test('probe streams a complete multipart request with an exact length', async () => {
+void test('probe streams a complete multipart request with an exact length', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'fsp-ingress-'));
   try {
     const path = join(directory, 'sample.zip');
@@ -54,7 +54,7 @@ test('probe streams a complete multipart request with an exact length', async ()
   }
 });
 
-test('probe reports gateway response metadata without exposing credentials', async () => {
+void test('probe reports gateway response metadata without exposing credentials', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'fsp-ingress-'));
   try {
     const filePath = join(directory, 'sample.zip');

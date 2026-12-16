@@ -14,11 +14,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY prisma.config.ts tsconfig*.json nest-cli.json ./
 COPY prisma ./prisma
+COPY ops/migration-preflight.mjs ./ops/migration-preflight.mjs
 COPY src ./src
 RUN pnpm build \
   && test -f dist/main.js \
   && test -f dist/upload-finalize-worker.js \
-  && test -f dist/upload-finalize-health.js
+  && test -f dist/upload-finalize-health.js \
+  && test -f dist/thumbnail-worker-health.js \
+  && test -f ops/migration-preflight.mjs
 
 FROM base AS production-deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./

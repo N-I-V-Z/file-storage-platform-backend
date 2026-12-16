@@ -19,6 +19,12 @@ pnpm ops:restore-drill /mnt/private-backups/backup-<id> /mnt/restore-drill/files
 
 Record the reported database name, file count, duration, and backup ID. Inspect the restored app against that database and storage tree before removing drill resources with `dropdb <reported-name>` and deleting the newly created target directory. A failed restore attempts to remove only the newly created drill database and directory; if cleanup fails, the error prints their names for manual inspection. Never point the application at the drill database until a separate recovery decision is made. Neither script overwrites the live database or storage tree.
 
+## Migration release gate
+
+The migration image includes `ops/migration-preflight.mjs`. Production `deploy.sh` runs it before Prisma's `migrate deploy`: a release without pending migrations proceeds automatically; a release with pending migrations requires `FSP_BACKUP_ID`. Use the ID of an off-machine backup that passed the restore drill above, then deploy the selected image through the manual backend workflow. The script checks that an ID was supplied, while the operator verifies its backup evidence. A failed migration record, a database schema newer than the image, an unreachable database, or an unreadable image migration directory stops deployment. Initial empty-database bootstrap is a separate operator action.
+
+The API and upload finalizer worker run in separate containers from the same backend image. Session parts are persisted on the VPS filesystem, and the finalizer assembles, scans and publishes a file after completion is requested. On InstaBox Free, the public gateway limits a single HTTP request to 32 MiB: use 4 MiB session parts for large files, while one-shot uploads default to 30 MiB. Caddy fronts both applications; PostgreSQL and Redis stay on internal networks.
+
 ## Bounded transfer rehearsal
 
 Create a dedicated disposable project and owner account. Use a valid sample file of at most 8 MiB, then set `LOAD_EMAIL`, `LOAD_PASSWORD`, and `LOAD_ACK=disposable-project` in the operator environment. Keep credentials out of shell history and do not run this against customer projects. The harness accepts at most 20 iterations and four concurrent workers, matching the upload rate and process defaults. It checks full download bytes and HTTP Range, then trashes and purges each uploaded file. Any failed cleanup is reported for manual inspection.

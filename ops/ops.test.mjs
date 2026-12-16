@@ -16,7 +16,7 @@ import { backup } from './backup.mjs';
 import { restoreDrill } from './restore-drill.mjs';
 import { assertSeparate, postgresEnvironment } from './common.mjs';
 
-test('PostgreSQL URL keeps special password characters out of command arguments', () => {
+void test('PostgreSQL URL keeps special password characters out of command arguments', () => {
   const env = postgresEnvironment(
     'postgresql://operator:pass%40word@localhost:5432/files?sslmode=require',
   );
@@ -26,7 +26,7 @@ test('PostgreSQL URL keeps special password characters out of command arguments'
   assert.equal(env.DATABASE_URL, undefined);
 });
 
-test('restore drill removes its new database and directory after failed restore', async () => {
+void test('restore drill removes its new database and directory after failed restore', async () => {
   const root = await mkdtemp(join(tmpdir(), 'fsp-ops-'));
   const live = join(root, 'live');
   const bundle = join(root, 'bundle');
@@ -71,7 +71,7 @@ test('restore drill removes its new database and directory after failed restore'
   }
 });
 
-test('backup refuses a destination inside the live storage tree', async () => {
+void test('backup refuses a destination inside the live storage tree', async () => {
   const root = await mkdtemp(join(tmpdir(), 'fsp-ops-'));
   try {
     assert.throws(() => assertSeparate(root, join(root, 'backup')), /separate/);
@@ -88,7 +88,7 @@ test('backup refuses a destination inside the live storage tree', async () => {
   }
 });
 
-test('backup publishes dump, storage archive and matching manifest only after success', async () => {
+void test('backup publishes dump, storage archive and matching manifest only after success', async () => {
   const root = await mkdtemp(join(tmpdir(), 'fsp-ops-'));
   const live = join(root, 'live');
   const destination = join(root, 'backups');
@@ -122,7 +122,7 @@ test('backup publishes dump, storage archive and matching manifest only after su
   }
 });
 
-test('restore drill rejects changed bytes before creating a database or target', async () => {
+void test('restore drill rejects changed bytes before creating a database or target', async () => {
   const root = await mkdtemp(join(tmpdir(), 'fsp-ops-'));
   const storageRoot = join(root, 'live');
   const bundle = join(root, 'bundle');
@@ -148,7 +148,7 @@ test('restore drill rejects changed bytes before creating a database or target',
   }
 });
 
-test('restore drill refuses a symlinked parent into live storage', async (context) => {
+void test('restore drill refuses a symlinked parent into live storage', async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'fsp-ops-'));
   const live = join(root, 'live');
   const bundle = join(root, 'bundle');
@@ -178,7 +178,7 @@ test('restore drill refuses a symlinked parent into live storage', async (contex
   }
 });
 
-test('restore drill verifies a restored object against database metadata', async () => {
+void test('restore drill verifies a restored object against database metadata', async () => {
   const root = await mkdtemp(join(tmpdir(), 'fsp-ops-'));
   const live = join(root, 'live');
   const bundle = join(root, 'bundle');
