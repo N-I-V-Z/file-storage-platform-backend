@@ -9,7 +9,7 @@ const env = {
   FILE_STORAGE_API_KEY: 'test-key',
 };
 
-test('part probe requires a disposable project and public HTTPS API URL', () => {
+void test('part probe requires a disposable project and public HTTPS API URL', () => {
   assert.equal(parseOptions(env).base, env.FILE_STORAGE_API_BASE_URL);
   assert.throws(() => parseOptions({ ...env, PROBE_ACK: '' }), /PROBE_ACK/);
   assert.throws(
@@ -30,7 +30,7 @@ test('part probe requires a disposable project and public HTTPS API URL', () => 
   );
 });
 
-test('probe sends one exact 4 MiB raw part and cancels without printing a key', async () => {
+void test('probe sends one exact 4 MiB raw part and cancels without printing a key', async () => {
   const calls = [];
   const sessionId = '00000000-0000-4000-8000-000000000002';
   const fetcher = async (url, init) => {
