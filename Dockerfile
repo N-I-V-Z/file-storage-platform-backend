@@ -20,7 +20,7 @@ RUN pnpm build \
   && test -f dist/main.js \
   && test -f dist/upload-finalize-worker.js \
   && test -f dist/upload-finalize-health.js \
-  && test -f dist/thumbnail-worker-health.js
+  && test -f dist/thumbnail-worker-health.js \
   && test -f ops/migration-preflight.mjs
 
 FROM base AS production-deps
