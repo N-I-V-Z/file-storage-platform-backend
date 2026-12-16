@@ -13,6 +13,7 @@ import {
 } from '../../infrastructure/storage/storage-adapter.js';
 import { Inject } from '@nestjs/common';
 import type { Prisma } from '../../generated/prisma/client.js';
+import { recordWebhookEvent } from '../webhooks/webhook-outbox.js';
 
 export interface UploadActor {
   actorType: 'USER' | 'API_KEY';
@@ -178,16 +179,46 @@ export class ResumableUploadRepository {
   }
 
   markReady(id: string) {
-    return this.prisma.uploadSession.updateMany({
-      where: { id, status: { in: ['PROCESSING', 'VERIFIED'] } },
-      data: { status: 'READY' },
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.uploadSession.updateMany({
+        where: { id, status: { in: ['PROCESSING', 'VERIFIED'] } },
+        data: { status: 'READY' },
+      });
+      if (changed.count === 1) {
+        const session = await tx.uploadSession.findUniqueOrThrow({
+          where: { id },
+          select: { projectId: true, fileId: true },
+        });
+        await recordWebhookEvent(tx, {
+          projectId: session.projectId,
+          fileId: session.fileId,
+          uploadSessionId: id,
+          type: 'file.ready',
+        });
+      }
+      return changed;
     });
   }
 
   markFailed(id: string, failureCode: string) {
-    return this.prisma.uploadSession.updateMany({
-      where: { id, status: { in: ['PROCESSING', 'VERIFIED'] } },
-      data: { status: 'FAILED', failureCode },
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.uploadSession.updateMany({
+        where: { id, status: { in: ['PROCESSING', 'VERIFIED'] } },
+        data: { status: 'FAILED', failureCode },
+      });
+      if (changed.count === 1) {
+        const session = await tx.uploadSession.findUniqueOrThrow({
+          where: { id },
+          select: { projectId: true, fileId: true },
+        });
+        await recordWebhookEvent(tx, {
+          projectId: session.projectId,
+          fileId: session.fileId,
+          uploadSessionId: id,
+          type: 'upload.failed',
+        });
+      }
+      return changed;
     });
   }
 
@@ -232,13 +263,28 @@ export class ResumableUploadRepository {
   }
 
   failTimedOutProcessing(id: string, now: Date) {
-    return this.prisma.uploadSession.updateMany({
-      where: {
-        id,
-        status: { in: ['PROCESSING', 'VERIFIED'] },
-        processingDeadline: { lte: now },
-      },
-      data: { status: 'FAILED', failureCode: 'PROCESSING_TIMEOUT' },
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.uploadSession.updateMany({
+        where: {
+          id,
+          status: { in: ['PROCESSING', 'VERIFIED'] },
+          processingDeadline: { lte: now },
+        },
+        data: { status: 'FAILED', failureCode: 'PROCESSING_TIMEOUT' },
+      });
+      if (changed.count === 1) {
+        const session = await tx.uploadSession.findUniqueOrThrow({
+          where: { id },
+          select: { projectId: true, fileId: true },
+        });
+        await recordWebhookEvent(tx, {
+          projectId: session.projectId,
+          fileId: session.fileId,
+          uploadSessionId: id,
+          type: 'upload.failed',
+        });
+      }
+      return changed;
     });
   }
 
