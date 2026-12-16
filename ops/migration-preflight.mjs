@@ -9,6 +9,17 @@ export function pendingMigrations(names, rows) {
       'Database contains a failed migration; resolve it before deployment',
     );
   }
+  const available = new Set(names);
+  if (
+    rows.some(
+      (row) =>
+        row.finished_at &&
+        !row.rolled_back_at &&
+        !available.has(row.migration_name),
+    )
+  ) {
+    throw new Error('Database has an applied migration not present in image');
+  }
   const successful = new Set(
     rows
       .filter((row) => row.finished_at && !row.rolled_back_at)

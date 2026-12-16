@@ -61,6 +61,24 @@ void test('a failed migration row blocks deployment even with a backup ID', asyn
   );
 });
 
+void test('an image older than the applied database schema blocks deployment', async () => {
+  await assert.rejects(
+    runPreflight({
+      backupId: 'restore-drill-20261215',
+      loadNames: async () => [migrations[0]],
+      loadRows: async () => [
+        ...applied,
+        {
+          migration_name: migrations[1],
+          finished_at: new Date(),
+          rolled_back_at: null,
+        },
+      ],
+    }),
+    /not present in image/,
+  );
+});
+
 void test('database failure blocks deployment and does not expose its error text', async () => {
   await assert.rejects(
     runPreflight({
