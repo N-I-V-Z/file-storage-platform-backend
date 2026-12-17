@@ -24,6 +24,7 @@ export interface ValidatedEnvironment {
   corsOrigins: string[];
   jwtAccessSecret: string;
   jwtRefreshSecret: string;
+  webhookEncryptionKey: string | null;
 }
 
 function required(source: EnvironmentSource, name: string): string {
@@ -87,6 +88,10 @@ export function validateEnvironment(
 ): ValidatedEnvironment {
   const jwtAccessSecret = authenticationSecret(source, 'JWT_ACCESS_SECRET');
   const jwtRefreshSecret = authenticationSecret(source, 'JWT_REFRESH_SECRET');
+  const webhookEncryptionKey = source.WEBHOOK_ENCRYPTION_KEY?.trim() || null;
+  if (webhookEncryptionKey && !/^[a-fA-F0-9]{64}$/.test(webhookEncryptionKey)) {
+    throw new Error('WEBHOOK_ENCRYPTION_KEY must be 64 hexadecimal characters');
+  }
   if (jwtAccessSecret === jwtRefreshSecret) {
     throw new Error('JWT_REFRESH_SECRET must differ from JWT_ACCESS_SECRET');
   }
@@ -228,5 +233,6 @@ export function validateEnvironment(
     corsOrigins,
     jwtAccessSecret,
     jwtRefreshSecret,
+    webhookEncryptionKey,
   };
 }

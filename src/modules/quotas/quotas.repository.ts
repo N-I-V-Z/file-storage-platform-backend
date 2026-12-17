@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { ValidatedEnvironment } from '../../config/env.validation.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import { recordAudit } from '../audit/audit-writer.js';
+import { recordWebhookEvent } from '../webhooks/webhook-outbox.js';
 
 export interface ReserveUpload {
   id: string;
@@ -82,6 +83,16 @@ export class QuotasRepository {
         action: 'FILE_UPLOADED',
         resourceId: id,
       });
+      const session = await tx.uploadSession.findUnique({
+        where: { fileId: id },
+        select: { id: true },
+      });
+      if (!session)
+        await recordWebhookEvent(tx, {
+          projectId: file.projectId,
+          fileId: id,
+          type: 'file.ready',
+        });
       return tx.storedFile.findUniqueOrThrow({ where: { id } });
     });
   }
