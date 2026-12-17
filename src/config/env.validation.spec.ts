@@ -38,6 +38,7 @@ describe('validateEnvironment', () => {
       corsOrigins: ['http://localhost:3000', 'https://app.example.com'],
       jwtAccessSecret: valid.JWT_ACCESS_SECRET,
       jwtRefreshSecret: valid.JWT_REFRESH_SECRET,
+      webhookEncryptionKey: null,
     });
   });
 
@@ -54,6 +55,16 @@ describe('validateEnvironment', () => {
     expect(() =>
       validateEnvironment({ ...valid, MAX_UPLOAD_BYTES: '536870913' }),
     ).toThrow(/MAX_UPLOAD_BYTES/);
+  });
+
+  it('validates the webhook encryption key when provided', () => {
+    expect(
+      validateEnvironment({ ...valid, WEBHOOK_ENCRYPTION_KEY: 'a'.repeat(64) })
+        .webhookEncryptionKey,
+    ).toBe('a'.repeat(64));
+    expect(() =>
+      validateEnvironment({ ...valid, WEBHOOK_ENCRYPTION_KEY: 'short' }),
+    ).toThrow(/WEBHOOK_ENCRYPTION_KEY/);
   });
 
   it('rejects invalid scanner settings', () => {
