@@ -49,7 +49,7 @@ export class WebhookDeliveryService {
       event.endpoint.generation !== event.endpointGeneration
     ) {
       await this.prisma.webhookDelivery.updateMany({
-        where: { id: event.id, leaseToken: token },
+        where: { id: event.id, leaseToken: token, status: 'LEASED' },
         data: { status: 'CANCELLED', leaseToken: null, leaseUntil: null },
       });
       return true;
@@ -80,7 +80,7 @@ export class WebhookDeliveryService {
     }
     if (status >= 200 && status < 300) {
       await this.prisma.webhookDelivery.updateMany({
-        where: { id: event.id, leaseToken: token },
+        where: { id: event.id, leaseToken: token, status: 'LEASED' },
         data: {
           status: 'DELIVERED',
           deliveredAt: new Date(),
@@ -97,7 +97,7 @@ export class WebhookDeliveryService {
     const delay =
       RETRY_DELAYS_MS[Math.min(event.attempts - 1, RETRY_DELAYS_MS.length - 1)];
     await this.prisma.webhookDelivery.updateMany({
-      where: { id: event.id, leaseToken: token },
+      where: { id: event.id, leaseToken: token, status: 'LEASED' },
       data: {
         status: exhausted ? 'DEAD' : 'PENDING',
         nextAttemptAt: exhausted

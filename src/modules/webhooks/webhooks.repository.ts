@@ -48,7 +48,7 @@ export class WebhooksRepository {
             endpointId: existing.id,
             status: { in: ['PENDING', 'LEASED'] },
           },
-          data: { status: 'CANCELLED', leaseUntil: null },
+          data: { status: 'CANCELLED', leaseUntil: null, leaseToken: null },
         });
       }
       return tx.webhookEndpoint.upsert({
@@ -87,7 +87,7 @@ export class WebhooksRepository {
           endpointId: endpoint.id,
           status: { in: ['PENDING', 'LEASED'] },
         },
-        data: { status: 'CANCELLED', leaseUntil: null },
+        data: { status: 'CANCELLED', leaseUntil: null, leaseToken: null },
       });
       return true;
     });
