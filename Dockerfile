@@ -21,6 +21,8 @@ RUN pnpm build \
   && test -f dist/upload-finalize-worker.js \
   && test -f dist/upload-finalize-health.js \
   && test -f dist/thumbnail-worker-health.js \
+  && test -f dist/webhook-worker.js \
+  && test -f dist/webhook-worker-health.js \
   && test -f ops/migration-preflight.mjs
 
 FROM base AS production-deps
