@@ -7,8 +7,8 @@ on:
         description: 40-character commit SHA published by Quality
         required: true
       backup_id:
-        description: ID of the verified offline backup and restore drill
-        required: true
+        description: Optional verified backup ID; omit only when the VPS allows unbacked migrations
+        required: false
 
 permissions:
   contents: read
@@ -32,7 +32,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$BACKUP_ID" =~ ^[a-zA-Z0-9._-]+$ ]]
+          if [[ -n "$BACKUP_ID" ]]; then
+            [[ "$BACKUP_ID" =~ ^[a-zA-Z0-9._-]+$ ]]
+          fi
           [[ "$VPS_PORT" =~ ^[0-9]+$ ]]
           : "${VPS_HOST:?Missing VPS_HOST}"
           : "${VPS_USERNAME:?Missing VPS_USERNAME}"

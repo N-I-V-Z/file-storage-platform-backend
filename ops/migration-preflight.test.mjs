@@ -43,6 +43,46 @@ void test('a pending migration requires a verified backup ID', async () => {
   );
 });
 
+void test('explicit unbacked migration opt-in permits pending migrations', async () => {
+  assert.deepEqual(
+    await runPreflight({
+      backupId: '',
+      allowUnbackedMigrations: true,
+      loadNames: async () => migrations,
+      loadRows: async () => applied,
+    }),
+    [migrations[1]],
+  );
+  await assert.rejects(
+    runPreflight({
+      backupId: '',
+      allowUnbackedMigrations: false,
+      loadNames: async () => migrations,
+      loadRows: async () => applied,
+    }),
+    /verified backup ID/,
+  );
+});
+
+void test('unbacked migration opt-in does not bypass failed migration checks', async () => {
+  await assert.rejects(
+    runPreflight({
+      backupId: '',
+      allowUnbackedMigrations: true,
+      loadNames: async () => migrations,
+      loadRows: async () => [
+        ...applied,
+        {
+          migration_name: migrations[1],
+          finished_at: null,
+          rolled_back_at: null,
+        },
+      ],
+    }),
+    /failed migration/,
+  );
+});
+
 void test('a failed migration row blocks deployment even with a backup ID', async () => {
   await assert.rejects(
     runPreflight({

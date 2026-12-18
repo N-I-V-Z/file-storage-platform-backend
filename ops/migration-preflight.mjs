@@ -28,7 +28,12 @@ export function pendingMigrations(names, rows) {
   return names.filter((name) => !successful.has(name));
 }
 
-export async function runPreflight({ backupId, loadNames, loadRows }) {
+export async function runPreflight({
+  backupId,
+  allowUnbackedMigrations = false,
+  loadNames,
+  loadRows,
+}) {
   let names;
   let rows;
   try {
@@ -38,7 +43,11 @@ export async function runPreflight({ backupId, loadNames, loadRows }) {
     throw new Error('Migration preflight could not read migration state');
   }
   const pending = pendingMigrations(names, rows);
-  if (pending.length > 0 && !/^[a-zA-Z0-9._-]+$/.test(backupId ?? '')) {
+  if (
+    pending.length > 0 &&
+    !allowUnbackedMigrations &&
+    !/^[a-zA-Z0-9._-]+$/.test(backupId ?? '')
+  ) {
     throw new Error('Pending migration requires a verified backup ID');
   }
   return pending;
@@ -81,15 +90,20 @@ if (
   pathToFileURL(resolve(process.argv[1])).href === import.meta.url
 ) {
   try {
+    const allowUnbackedMigrations =
+      process.env.FSP_ALLOW_UNBACKED_MIGRATIONS === 'true';
     const pending = await runPreflight({
       backupId: process.env.FSP_BACKUP_ID,
+      allowUnbackedMigrations,
       loadNames: imageMigrationNames,
       loadRows: databaseMigrationRows,
     });
     process.stdout.write(
       pending.length === 0
         ? 'Migration preflight: no pending migrations\n'
-        : `Migration preflight: ${pending.length} pending migration(s); backup ID supplied\n`,
+        : allowUnbackedMigrations
+          ? `Migration preflight: ${pending.length} pending migration(s); proceeding without backup by operator policy\n`
+          : `Migration preflight: ${pending.length} pending migration(s); backup ID supplied\n`,
     );
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
